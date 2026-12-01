@@ -46,20 +46,22 @@ fragment results on SearchResultItemConnection {
   }
 }
 
+# actor / author の __typename は bot を見分けるために取る。GraphQL の Bot の login には
+# REST のような [bot] が付かず、login だけでは同じ名前の人と見分けられないため。
 fragment timelineItem on Node {
   __typename
   id
-  ... on IssueComment { createdAt author { login } }
+  ... on IssueComment { createdAt author { __typename login } }
   ... on PullRequestCommit { commit { oid committedDate author { name user { login } } } }
-  ... on MergedEvent { createdAt actor { login } }
-  ... on ClosedEvent { createdAt actor { login } }
-  ... on ReopenedEvent { createdAt actor { login } }
-  ... on ReviewRequestedEvent { createdAt actor { login } requestedReviewer { ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } }
-  ... on ReadyForReviewEvent { createdAt actor { login } }
-  ... on ConvertToDraftEvent { createdAt actor { login } }
-  ... on HeadRefForcePushedEvent { createdAt actor { login } }
-  ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
-  ... on CrossReferencedEvent { createdAt actor { login } source { __typename ... on PullRequest { number repository { nameWithOwner } } ... on Issue { number repository { nameWithOwner } } } }
+  ... on MergedEvent { createdAt actor { __typename login } }
+  ... on ClosedEvent { createdAt actor { __typename login } }
+  ... on ReopenedEvent { createdAt actor { __typename login } }
+  ... on ReviewRequestedEvent { createdAt actor { __typename login } requestedReviewer { ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } }
+  ... on ReadyForReviewEvent { createdAt actor { __typename login } }
+  ... on ConvertToDraftEvent { createdAt actor { __typename login } }
+  ... on HeadRefForcePushedEvent { createdAt actor { __typename login } }
+  ... on AssignedEvent { createdAt actor { __typename login } assignee { ... on User { login } } }
+  ... on CrossReferencedEvent { createdAt actor { __typename login } source { __typename ... on PullRequest { number repository { nameWithOwner } } ... on Issue { number repository { nameWithOwner } } } }
 }
 
 # レビューを timelineItem と別のフラグメントにしているのは、timelineItem に comments を置くと
@@ -75,6 +77,6 @@ fragment review on PullRequestReview {
   # 本文は空かどうかしか使わないが全文を取る。PullRequestReview には本文の有無だけを返すフィールドが無く、
   # bodyText なども全文を返すため。本文はコストには数えられず、応答が大きくなるだけ。
   body
-  author { login }
+  author { __typename login }
   comments(first: 10) { totalCount nodes { replyTo { id } } }
 }

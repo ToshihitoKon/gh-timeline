@@ -1,6 +1,7 @@
 package github
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -53,6 +54,35 @@ func TestConvertEvent_CrossReferenceKeepsSource(t *testing.T) {
 		}
 		if (got.Source == nil) != (tt.want == nil) || (got.Source != nil && *got.Source != *tt.want) {
 			t.Errorf("%s: Source = %+v, want %+v", tt.name, got.Source, tt.want)
+		}
+	}
+}
+
+func TestConvertEvent_MarksBotActor(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+		want bool
+	}{
+		{"comment by bot", `{"__typename": "IssueComment", "author": {"__typename": "Bot", "login": "renovate"}}`, true},
+		{"comment by user", `{"__typename": "IssueComment", "author": {"__typename": "User", "login": "alice"}}`, false},
+		{"comment by deleted account", `{"__typename": "IssueComment", "author": null}`, false},
+		{"review by bot", `{"__typename": "PullRequestReview", "submittedAt": "2026-11-20T01:00:00Z", "author": {"__typename": "Bot", "login": "copilot-pull-request-reviewer"}}`, true},
+		{"merged by bot", `{"__typename": "MergedEvent", "actor": {"__typename": "Bot", "login": "github-actions"}}`, true},
+		{"merged by user", `{"__typename": "MergedEvent", "actor": {"__typename": "User", "login": "alice"}}`, false},
+		// bot のコミットは author.user が null になり、git の author 名だけが残る
+		{"commit by bot", `{"__typename": "PullRequestCommit", "commit": {"author": {"name": "dependabot[bot]", "user": null}}}`, true},
+		{"commit by user", `{"__typename": "PullRequestCommit", "commit": {"author": {"name": "Alice", "user": {"login": "alice"}}}}`, false},
+		{"commit by unlinked author", `{"__typename": "PullRequestCommit", "commit": {"author": {"name": "Alice", "user": null}}}`, false},
+	}
+	for _, tt := range tests {
+		var raw rawEvent
+		if err := json.Unmarshal([]byte(tt.json), &raw); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		got, ok := convertEvent(raw)
+		if !ok || got.IsActorBot != tt.want {
+			t.Errorf("%s: convertEvent = %+v, %v; want IsActorBot %v", tt.name, got, ok, tt.want)
 		}
 	}
 }

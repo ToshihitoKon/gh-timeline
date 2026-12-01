@@ -535,6 +535,27 @@ func TestRenderBatches_ViewerEventLineIsOnlyFaint(t *testing.T) {
 	}
 }
 
+func TestRenderBatches_BotIconOnlyInTUI(t *testing.T) {
+	comment := ev(github.EventCommented, "renovate", 14, 0)
+	comment.IsActorBot = true
+	b := timeline.Batch{CheckedAt: timeAt(14, 5), Entries: []timeline.Entry{entry(comment, ev(github.EventApproved, "alice", 14, 1))}}
+	tests := []struct {
+		name  string
+		isTUI bool
+		want  []string
+	}{
+		{"TUI", true, []string{"▐ │   14:01 approved alice", "▐ │   14:00 commented 🤖renovate"}},
+		// -dump の出力の形は変えない
+		{"dump", false, []string{"  14:01 approved alice", "  14:00 commented renovate"}},
+	}
+	for _, tt := range tests {
+		lines := strings.Split(ansi.Strip(renderBatch(b, RenderOptions{Viewer: "me", IsTUI: tt.isTUI})), "\n")
+		if got := lines[2:]; strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+			t.Errorf("%s: event lines =\n%s\nwant\n%s", tt.name, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+	}
+}
+
 func TestBatchRenderCache_MatchesUncachedRenderWhenReadStateOrOptionsChange(t *testing.T) {
 	batches := []timeline.Batch{batchAt(11, 40), batchAt(11, 45), batchAt(11, 50)}
 	steps := []struct {

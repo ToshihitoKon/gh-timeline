@@ -77,7 +77,8 @@ type RenderOptions struct {
 	Width int
 	// ShowURL は見出し行の次に PR / issue の URL の行を出すか。
 	ShowURL bool
-	// IsTUI は TUI 向けに、各行の左端に新着の印・丸・罫線の欄を付け、見出し行と URL の行を OSC 8 のリンクにするか。
+	// IsTUI は TUI 向けに、各行の左端に新着の印・丸・罫線の欄を付け、見出し行と URL の行を OSC 8 のリンクにし、
+	// bot の名前の前に botIcon を付けるか。
 	// -dump で使わないのは、出力をパイプで受けた側に見えないエスケープシーケンスを混ぜないため。
 	IsTUI bool
 }
@@ -220,7 +221,7 @@ func batchLines(b timeline.Batch, prevCheckedAt time.Time, opts RenderOptions) [
 			lines = append(lines, newBatchLine(lineURL, eventIndent+hyperlink(urlText, linkURL)))
 		}
 		for _, ev := range events {
-			lines = append(lines, newBatchLine(lineEvent, renderEventLine(ev, e.Item.Repo, b.CheckedAt, opts.Viewer)))
+			lines = append(lines, newBatchLine(lineEvent, renderEventLine(ev, e.Item.Repo, b.CheckedAt, opts)))
 		}
 	}
 	return lines
@@ -304,13 +305,17 @@ func refLabel(ref github.Ref, itemRepo string) string {
 	return ref.Repo + " " + label
 }
 
+// botIcon は TUI で bot の名前の前に付ける印。
+// -dump に付けないのは、出力の形が変わり、行を読み取っている側を壊すため。
+const botIcon = "🤖"
+
 // renderEventLine は "  14:01 review requested dave → you, erin" や "  14:01 referenced in PR#12 dave" のイベント行を描画する。
 // itemRepo はイベントが起きた PR / issue のリポジトリで、参照元と同じリポジトリならリポジトリ名を省く。
-func renderEventLine(ev displayEvent, itemRepo string, checkedAt time.Time, viewer string) string {
+func renderEventLine(ev displayEvent, itemRepo string, checkedAt time.Time, opts RenderOptions) string {
 	// 自分の操作は、他の人の動きより目立たないよう、要素ごとの色を付けずに行全体を薄くする。
 	// 隠さないのは、自分の push が CI の再実行やレビューの再依頼につながる場面もあり、
 	// 時系列の文脈として残しておきたいため。
-	isViewer := ev.Actor == viewer
+	isViewer := ev.Actor == opts.Viewer
 	render := func(st lipgloss.Style, s string) string {
 		if isViewer {
 			return s
@@ -326,7 +331,11 @@ func renderEventLine(ev displayEvent, itemRepo string, checkedAt time.Time, view
 	if ev.Source != nil {
 		parts = append(parts, render(kind.style, "in")+" "+render(repoStyle, refLabel(*ev.Source, itemRepo)))
 	}
-	parts = append(parts, render(userStyle, ev.Actor))
+	actor := render(userStyle, ev.Actor)
+	if opts.IsTUI && ev.IsActorBot {
+		actor = botIcon + actor
+	}
+	parts = append(parts, actor)
 	if len(ev.Targets) > 0 {
 		parts = append(parts, render(faintStyle, "→")+" "+render(userStyle, strings.Join(ev.Targets, ", ")))
 	}
