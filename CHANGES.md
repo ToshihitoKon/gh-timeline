@@ -2,6 +2,13 @@
 
 Entries from v0.3.0 on are written by [release-please](https://github.com/googleapis/release-please) from pull request titles. Breaking changes and how to migrate are listed under "⚠ BREAKING CHANGES". Entries up to v0.2.0 list only breaking changes.
 
+## [0.6.0](https://github.com/ToshihitoKon/gh-timeline/compare/v0.5.0...v0.6.0) (2026-12-01)
+
+
+### Features
+
+* **ui:** mark bot actions with 🤖 in the TUI ([#73](https://github.com/ToshihitoKon/gh-timeline/issues/73)) ([94f4ee9](https://github.com/ToshihitoKon/gh-timeline/commit/94f4ee9bec3bb6948b1d70eff555d7d4fc08aa6b))
+
 ## [0.5.0](https://github.com/ToshihitoKon/gh-timeline/compare/v0.4.1...v0.5.0) (2026-11-27)
 
 
