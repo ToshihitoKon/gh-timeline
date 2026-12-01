@@ -68,7 +68,12 @@ type searchConnection struct {
 }
 
 type rawActor struct {
-	Login string `json:"login"`
+	Typename string `json:"__typename"`
+	Login    string `json:"login"`
+}
+
+func (a *rawActor) isBot() bool {
+	return a != nil && a.Typename == "Bot"
 }
 
 type rawItem struct {
@@ -257,19 +262,20 @@ func convertEvent(raw rawEvent) (Event, bool) {
 	}
 	switch raw.Typename {
 	case "IssueComment":
-		return Event{ID: raw.ID, Type: EventCommented, Actor: loginOrGhost(raw.Author), At: raw.CreatedAt}, true
+		return Event{ID: raw.ID, Type: EventCommented, Actor: loginOrGhost(raw.Author), IsActorBot: raw.Author.isBot(), At: raw.CreatedAt}, true
 	case "PullRequestReview":
 		// 提出前（PENDING）のレビューは submittedAt が null。
 		// 他人の PENDING は API から見えず、自分の下書きを「更新」として出す意味もない。
 		if raw.SubmittedAt == nil {
 			return Event{}, false
 		}
-		return Event{ID: raw.ID, Type: reviewEventType(raw), Actor: loginOrGhost(raw.Author), At: *raw.SubmittedAt}, true
+		return Event{ID: raw.ID, Type: reviewEventType(raw), Actor: loginOrGhost(raw.Author), IsActorBot: raw.Author.isBot(), At: *raw.SubmittedAt}, true
 	case "PullRequestCommit":
 		if raw.Commit == nil {
 			return Event{}, false
 		}
-		return Event{ID: raw.Commit.OID, Type: EventCommitted, Actor: commitActor(raw), At: raw.Commit.CommittedDate}, true
+		actor := commitActor(raw)
+		return Event{ID: raw.Commit.OID, Type: EventCommitted, Actor: actor, IsActorBot: isBotCommitAuthor(actor), At: raw.Commit.CommittedDate}, true
 	case "ReviewRequestedEvent":
 		ev := actorEvent(EventReviewRequested, raw)
 		if r := raw.RequestedReviewer; r != nil {
@@ -331,7 +337,14 @@ func isReplyOnly(raw rawEvent) bool {
 }
 
 func actorEvent(t EventType, raw rawEvent) Event {
-	return Event{ID: raw.ID, Type: t, Actor: loginOrGhost(raw.Actor), At: raw.CreatedAt}
+	return Event{ID: raw.ID, Type: t, Actor: loginOrGhost(raw.Actor), IsActorBot: raw.Actor.isBot(), At: raw.CreatedAt}
+}
+
+// isBotCommitAuthor はコミットの行った人が bot かを返す。
+// __typename で見分けないのは、コミットの author.user が User 型に限られ、bot のコミットでは null になって
+// git の author 名（dependabot[bot] など）が残るため。author 名は自由に付けられるが、[bot] で終わる人はまずいない。
+func isBotCommitAuthor(actor string) bool {
+	return strings.HasSuffix(actor, "[bot]")
 }
 
 // commitActor は GitHub ユーザーに紐づかないコミット（メールアドレスが未登録など）でも

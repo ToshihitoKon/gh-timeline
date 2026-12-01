@@ -84,10 +84,11 @@ const (
 type Event struct {
 	// ID はイベントを見分ける値。コミットは oid、それ以外は node id。
 	// コミットに PullRequestCommit の node id を使わないのは、push の activity と oid で突き合わせるため。
-	ID     string
-	Type   EventType
-	Actor  string // 行った人の login。コミットで GitHub ユーザーに紐づかない場合は author 名
-	Target string // レビュー依頼先・アサイン先など、対象がある種類のみ
+	ID         string
+	Type       EventType
+	Actor      string // 行った人の login。コミットで GitHub ユーザーに紐づかない場合は author 名
+	IsActorBot bool   // Actor が bot か
+	Target     string // レビュー依頼先・アサイン先など、対象がある種類のみ
 	// Source は参照元の PR / issue。EventReferenced のみで、参照元を読めなかったときは nil。
 	// Target に入れないのは、Target が人やチームを指し、描画側がユーザーとして出すため。
 	Source *Ref
