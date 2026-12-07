@@ -3,8 +3,8 @@
 A terminal UI that streams updates on the GitHub pull requests and issues you are involved in.
 
 ```text
-gh-timeline — @you
-checked 14:05 · next 14:10 · every 5m0s
+gh-timeline — @you                       checked 14:05 · next 14:10 · every 5m0s
+ timeline │ open PRs (54)
 ▐ --- 14:05 ---
 ▐ ● owner/repo IS#45 Something broken
 ▐ │   14:03 closed carol
@@ -15,7 +15,7 @@ checked 14:05 · next 14:10 · every 5m0s
   ● owner/repo PR#123 Add feature
   │   13:59 commented (2) bob
   │   13:58 approved alice
-↑/↓: scroll   g/G: top/bottom   space: mark read   r: refresh   q: quit
+↑/↓: scroll  g/G: top/bottom  space: mark read  t: switch  r: refresh  q: quit
 ```
 
 ## What it shows
@@ -67,6 +67,39 @@ Actions:
   - A pull request or issue in another repository is shown with its repository, as in `referenced in owner/repo PR#12`.
 - `updated`: other changes such as title, body, or label edits
   - The person is shown as `-`, since gh-timeline does not know who made the change.
+
+### Open pull requests
+
+Press `t` in the TUI to switch to a list of the open pull requests you are involved in, as of the last poll. They are found with the same four conditions as the timeline, however long ago they were updated, and drafts are included. The most recently updated comes first:
+
+```text
+gh-timeline — @you                       checked 14:05 · next 14:10 · every 5m0s
+ timeline │ open PRs (54)
+54 open pull requests
+        14:03  yours      owner/repo PR#130 Fix typo
+  12/04 17:35  requested  owner/repo PR#98 New parser
+        11/16  reviewed   owner/repo PR#77 Add index
+   2024/12/07  assigned   owner/other PR#3 Draft idea
+  ...
+  and 4 more
+↑/↓: scroll  g/G: top/bottom  t: switch  r: refresh  q: quit
+```
+
+- `14:03`: when the pull request was last updated. The older it is, the less precise: the time for today, the date and time for earlier this month, the date for earlier this year, and the year and date before that
+- `yours`: why it is listed
+  - `yours`: you opened it
+  - `requested`: your review is requested. Shown in the same color as timeline actions
+  - `assigned`: it is assigned to you
+  - `reviewed`: you have reviewed it
+  - `team`: with `-team-reviews`, none of the above, so its review is requested from one of your teams
+  - `involved`: GitHub found it, but none of the above could be told from the response
+  - If more than one applies, the first in this order is shown.
+- `owner/repo PR#130 Fix typo`: the same heading as in the timeline. For drafts, the whole heading is gray
+- `and 4 more`: shown when there are more than 50
+
+The second line lists the tabs, with the one shown highlighted and the number of open pull requests next to `open PRs`. Press `t` again to go back to the timeline. `-dump` does not print this list.
+
+If GitHub cannot return the list, for example on a GitHub Enterprise Server version without the advanced issue search, the footer says `open pull requests unavailable` and the timeline keeps working.
 
 ## Install
 
@@ -121,12 +154,14 @@ gh timeline -dump
 - `g` / `G`: jump to the top / bottom
 - `Space`: mark everything shown as read
   - What the first successful poll finds on startup starts out as read.
+- `t`: switch between the timeline and the list of open pull requests
+  - Each keeps its own scroll position.
 - `r`: check for updates now
 - `q` / `Ctrl+C`: quit
 
 While you are at the top, new blocks keep the view at the top. While you are reading older blocks, the view stays where you are.
 
-If a poll fails or does not finish within a minute, the error appears in the footer and the next successful poll also picks up what the failed one missed.
+If a poll fails or does not finish within a minute, the error appears in the footer and the next successful poll also picks up what the failed one missed. The list of open pull requests stays as it was until a poll gets it again.
 
 If GitHub returns only part of the results, for example when your token is not authorized for an organization that enforces SAML SSO, a warning appears in the footer and the rest is shown. Later polls may not pick up what was missing. `-dump` prints the same warning to stderr.
 
@@ -155,6 +190,7 @@ Then reload the config with `tmux source-file ~/.tmux.conf` and detach and reatt
 ## Limitations
 
 - Up to 100 results per search condition per poll. A warning appears in the footer, or at the end of the `-dump` output, if there are more.
+- Up to 50 open pull requests in the list. The rest are counted in `and N more`.
 - Per poll, up to the 10 most recent events per issue, and up to the 10 most recent reviews and the 10 most recent other events per pull request. Older ones are not shown.
 - The timeline is kept in memory only. After a restart, it starts again from `-since`.
 - Colors are tuned for dark terminal backgrounds.
