@@ -56,7 +56,35 @@ func (p *firstPages) connections(names []string) []namedConnection {
 // openPullRequestsPage は open_pull_requests.graphql の応答の data。
 type openPullRequestsPage struct {
 	Viewer struct{ Login string } `json:"viewer"`
-	Search *searchConnection      `json:"search"`
+	Search *struct {
+		IssueCount int                  `json:"issueCount"`
+		Nodes      []rawOpenPullRequest `json:"nodes"`
+	} `json:"search"`
+}
+
+// rawOpenPullRequest は open な PR の一覧の検索結果の 1 件。自分との関係を表す項目は、一覧でだけ取得する。
+type rawOpenPullRequest struct {
+	rawItem
+	ViewerDidAuthor           bool              `json:"viewerDidAuthor"`
+	ViewerLatestReviewRequest *rawReviewRequest `json:"viewerLatestReviewRequest"` // 自分へのレビュー依頼が無ければ null
+	ViewerLatestReview        *struct {
+		State string `json:"state"`
+	} `json:"viewerLatestReview"` // 自分のレビューが無ければ null
+	Assignees struct {
+		Nodes []rawActor `json:"nodes"`
+	} `json:"assignees"`
+	ReviewRequests struct {
+		Nodes []rawReviewRequest `json:"nodes"`
+	} `json:"reviewRequests"`
+}
+
+type rawReviewRequest struct {
+	RequestedReviewer *rawActor `json:"requestedReviewer"` // User / Team / Bot など。読めなければ null
+}
+
+// isToTeam は、r がチームへのレビュー依頼かを返す。
+func (r *rawReviewRequest) isToTeam() bool {
+	return r != nil && r.RequestedReviewer != nil && r.RequestedReviewer.Typename == "Team"
 }
 
 // nextPage は next_page.graphql の応答の data。
@@ -104,18 +132,6 @@ type rawItem struct {
 	HeadRepository *struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"headRepository"` // PR のみ。fork が削除されると null
-
-	// 以下は open な PR の一覧でのみ取得する。一覧に載った理由を判断するために使う。
-	ViewerDidAuthor           bool      `json:"viewerDidAuthor"`
-	ViewerLatestReviewRequest *struct{} `json:"viewerLatestReviewRequest"` // 自分へのレビュー依頼が無ければ null
-	ViewerLatestReview        *struct{} `json:"viewerLatestReview"`        // 自分のレビューが無ければ null
-	Assignees                 struct {
-		Nodes []rawUser `json:"nodes"`
-	} `json:"assignees"`
-}
-
-type rawUser struct {
-	Login string `json:"login"`
 }
 
 // key は convertItem で作る Item の Key と同じ値を返す。
@@ -167,12 +183,7 @@ type rawReviewComment struct {
 // buildResult は検索結果を、条件をまたいで重複を除いた SearchResult にする。
 // partialErrors は、結果の一部を取得できなかったときのメッセージ。
 func buildResult(viewer string, conns []namedConnection, partialErrors []string) SearchResult {
-	result := SearchResult{Viewer: viewer}
-	for _, msg := range partialErrors {
-		if !slices.Contains(result.PartialErrors, msg) {
-			result.PartialErrors = append(result.PartialErrors, msg)
-		}
-	}
+	result := SearchResult{Viewer: viewer, PartialErrors: uniqueMessages(partialErrors)}
 	seenKeys := map[string]bool{}
 	for _, c := range conns {
 		if c.conn.IssueCount > MaxSearchHits {
@@ -195,17 +206,29 @@ func buildResult(viewer string, conns []namedConnection, partialErrors []string)
 	return result
 }
 
-// buildOpenPullRequests は open な PR の検索結果を一覧にする。検索結果が null なら nil を返す。
-// viewer は自分の login で、アサインされているかの判断に使う。
-func buildOpenPullRequests(conn *searchConnection, viewer string, includeTeamReviews bool) *OpenPullRequests {
-	if conn == nil {
-		return nil
-	}
-	prs := &OpenPullRequests{TotalCount: conn.IssueCount}
-	for _, raw := range conn.Nodes {
-		if item, ok := convertItem(raw); ok {
-			prs.Items = append(prs.Items, OpenPullRequest{Item: item, Involvement: involvementOf(raw, viewer, includeTeamReviews)})
+// uniqueMessages は msgs から重複を除き、最初に現れた順に並べる。
+// 権限の無いノードが複数あると、同じメッセージが件数の分だけ返るため。
+func uniqueMessages(msgs []string) []string {
+	var unique []string
+	for _, msg := range msgs {
+		if !slices.Contains(unique, msg) {
+			unique = append(unique, msg)
 		}
+	}
+	return unique
+}
+
+// buildOpenPullRequests は open な PR の検索結果を一覧にする。page.Search は null でないこと。
+// page.Viewer は自分の login で、アサインされているかの判断に使う。partialErrors は応答の errors のメッセージ。
+func buildOpenPullRequests(page *openPullRequestsPage, includeTeamReviews bool, partialErrors []string) *OpenPullRequests {
+	prs := &OpenPullRequests{TotalCount: page.Search.IssueCount, PartialErrors: uniqueMessages(partialErrors)}
+	for _, raw := range page.Search.Nodes {
+		item, ok := convertItem(raw.rawItem)
+		if !ok {
+			prs.NumUnreadable++
+			continue
+		}
+		prs.Items = append(prs.Items, OpenPullRequest{Item: item, Involvement: involvementOf(raw, page.Viewer.Login, includeTeamReviews)})
 	}
 	// 検索の sort:updated-desc に任せず並べ直すのは、検索インデックス上の更新日時と
 	// 応答の updatedAt が食い違いうるため。食い違うと、行に出す時刻の並びが崩れる。
@@ -214,18 +237,26 @@ func buildOpenPullRequests(conn *searchConnection, viewer string, includeTeamRev
 }
 
 // involvementOf は、open な PR が一覧に載った理由を、Involvement の定義の順で最初に当てはまるもので返す。
-func involvementOf(raw rawItem, viewer string, includeTeamReviews bool) Involvement {
-	isAssigned := slices.Contains(raw.Assignees.Nodes, rawUser{Login: viewer})
+// どれにも当てはまらなければ InvolvementUnknown を返す。
+//
+// viewerLatestReviewRequest の依頼先の種類まで見るのは、チーム経由の依頼もこの項目に入るかが
+// ドキュメントに無く、入る場合に、個人への依頼に絞った既定の設定でも requested と出てしまうため。
+// 入らない場合に備えて、チームへの依頼は reviewRequests からも探す。
+func involvementOf(raw rawOpenPullRequest, viewer string, includeTeamReviews bool) Involvement {
+	isAssigned := slices.ContainsFunc(raw.Assignees.Nodes, func(a rawActor) bool { return a.Login == viewer })
+	hasReviewed := raw.ViewerLatestReview != nil && raw.ViewerLatestReview.State != "PENDING"
+	hasTeamRequest := raw.ViewerLatestReviewRequest.isToTeam() ||
+		slices.ContainsFunc(raw.ReviewRequests.Nodes, func(r rawReviewRequest) bool { return r.isToTeam() })
 	switch {
 	case raw.ViewerDidAuthor:
 		return InvolvementAuthor
-	case raw.ViewerLatestReviewRequest != nil:
+	case raw.ViewerLatestReviewRequest != nil && !raw.ViewerLatestReviewRequest.isToTeam():
 		return InvolvementReviewRequested
 	case isAssigned:
 		return InvolvementAssigned
-	case raw.ViewerLatestReview != nil:
+	case hasReviewed:
 		return InvolvementReviewed
-	case includeTeamReviews:
+	case includeTeamReviews && hasTeamRequest:
 		return InvolvementTeamReviewRequested
 	}
 	return InvolvementUnknown

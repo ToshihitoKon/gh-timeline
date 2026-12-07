@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,8 +145,6 @@ type SearchResult struct {
 	// GraphQL のエラーは、SAML SSO を強制する org の PR / issue に gh のトークンが認可されていない場合などに出る。
 	// push を取得できなかった PR があれば、その件数も載せる。
 	PartialErrors []string
-	// OpenPullRequests は、自分が関わる open な PR の一覧。検索結果が null で取得できなかったときは nil。
-	OpenPullRequests *OpenPullRequests
 }
 
 // MaxOpenPullRequests は open な PR の一覧に載せる件数の上限。updatedAt の新しい順に並べると
@@ -155,8 +154,17 @@ const MaxOpenPullRequests = 50
 // OpenPullRequests は自分が関わる open な PR の一覧。
 type OpenPullRequests struct {
 	Items      []OpenPullRequest // updatedAt の新しい順、MaxOpenPullRequests 件まで
-	TotalCount int               // 検索にヒットした件数。Items より多ければ、その分を載せきれていない
+	TotalCount int               // 検索にヒットした件数。Items と NumUnreadable の和より多ければ、その分を載せきれていない
+	// NumUnreadable は、検索に当たったが中身を読めなかった件数。SAML SSO を強制する org の PR に
+	// gh のトークンが認可されていない場合などに、応答のノードが空になる。
+	NumUnreadable int
+	// PartialErrors は、読めなかった理由のメッセージ（重複を除く）。
+	PartialErrors []string
 }
+
+// ErrOpenPullRequestsUnsupported は、GitHub が open な PR の一覧の検索（ISSUE_ADVANCED）を受け付けないことを示す。
+// GitHub Enterprise Server の版によって起き、取り直しても変わらない。
+var ErrOpenPullRequestsUnsupported = errors.New("this GitHub host cannot search open pull requests")
 
 // OpenPullRequest は一覧に載った PR と、載った理由。Item の Events は空。
 type OpenPullRequest struct {
@@ -169,13 +177,16 @@ type Involvement int
 
 const (
 	// InvolvementUnknown は、検索には当たったが、どの関係かを応答から判断できなかったもの。
+	// アサインされた人が多くて自分が応答に入らなかった場合などに起きる。
 	InvolvementUnknown Involvement = iota
 	InvolvementAuthor
+	// InvolvementReviewRequested は、自分個人にレビューを依頼されているもの。
 	InvolvementReviewRequested
 	InvolvementAssigned
+	// InvolvementReviewed は、レビューを提出したもの。提出前（PENDING）のレビューは数えない。
 	InvolvementReviewed
-	// InvolvementTeamReviewRequested は、-team-reviews のときに、ほかのどれにも当てはまらなかったもの。
-	// 所属チームへの依頼を直接は確かめず、個人の関係が無いことから推し量る。
+	// InvolvementTeamReviewRequested は、-team-reviews のときに、チームへのレビュー依頼があるもの。
+	// 依頼されたチームに自分が属するかは確かめない。検索の条件に当たり、個人の関係が無いことから、所属チームへの依頼とみなす。
 	InvolvementTeamReviewRequested
 )
 
@@ -254,14 +265,6 @@ func describeTimeout(ctx context.Context, err error) error {
 // Search は since 以降に更新された、自分が関わる PR / issue を取得する。
 // 応答に errors があっても、data があれば部分的な結果として返す。
 func (c *Client) Search(ctx context.Context, since time.Time) (SearchResult, error) {
-	// open な PR の一覧を firstPages の別名に相乗りさせないのは、search が non-null のフィールドで、
-	// 一覧の検索が失敗すると data 全体が null になり、タイムラインまで取れなくなるため。
-	// ISSUE_ADVANCED の無い GitHub Enterprise Server では、一覧の検索が毎回失敗する。
-	openPullRequestsCtx, cancelOpenPullRequests := context.WithCancel(ctx)
-	defer cancelOpenPullRequests()
-	openPullRequestsDone := make(chan openPullRequestsResult, 1)
-	go func() { openPullRequestsDone <- c.fetchOpenPullRequests(openPullRequestsCtx) }()
-
 	queries := searchQueries(since, c.includeTeamReviews)
 	variables := map[string]any{"first": searchPageSize}
 	for name, q := range queries {
@@ -274,10 +277,7 @@ func (c *Client) Search(ctx context.Context, since time.Time) (SearchResult, err
 	// map の順のまま使わないのは、条件をまたいで重複した PR / issue のどの検索結果を残すかが、ポーリングごとに変わるため
 	conns := pages.connections(slices.Sorted(maps.Keys(queries)))
 	partialErrors = append(partialErrors, c.fetchRemainingPages(ctx, conns, queries)...)
-	openPullRequests := <-openPullRequestsDone
-	partialErrors = append(partialErrors, openPullRequests.partialErrors...)
 	result := buildResult(pages.Viewer.Login, conns, partialErrors)
-	result.OpenPullRequests = openPullRequests.list
 	if numFailed := c.retimeCommitsByPush(ctx, result.Items); numFailed > 0 {
 		result.PartialErrors = append(result.PartialErrors, pushTimesUnavailableMessage(numFailed))
 	}
@@ -376,52 +376,87 @@ func pushTimesUnavailableMessage(numFailed int) string {
 
 // searchQueries は first_pages.graphql の変数名ごとの検索クエリを返す。変数名は、応答の data で
 // 検索結果に付く別名も兼ねる。検索条件を足すときは first_pages.graphql にも足す。
+func searchQueries(since time.Time, includeTeamReviews bool) map[string]string {
+	common := fmt.Sprintf("updated:>=%s archived:false sort:updated-desc", since.UTC().Format(time.RFC3339))
+	queries := map[string]string{}
+	for _, c := range involvementConditions(includeTeamReviews) {
+		q := c.qualifier + " " + common
+		if c.isPullRequestOnly {
+			q = "is:pr " + q
+		}
+		queries[c.name] = q
+	}
+	return queries
+}
+
+// involvementCondition は、自分が関わる PR / issue を探す検索条件の 1 つ。
+type involvementCondition struct {
+	name              string // first_pages.graphql の変数名
+	qualifier         string
+	isPullRequestOnly bool // タイムラインの検索で is:pr を付けるか
+}
+
+// involvementConditions は、タイムラインと open な PR の一覧で共通の検索条件を返す。
 //
 // レビュー依頼は既定で user-review-requested（自分個人への依頼）に絞る。
 // review-requested はチーム宛ての依頼も含み、CODEOWNERS でチームが自動指定される
 // リポジトリでは自分が見る必要のない PR が大量に混ざるため。
 // reviewed-by を加えているのは、レビューを提出すると review-requested から外れ、
 // その後の作者の返信や追加コミットを追えなくなるため。
-func searchQueries(since time.Time, includeTeamReviews bool) map[string]string {
-	common := fmt.Sprintf("updated:>=%s archived:false sort:updated-desc", since.UTC().Format(time.RFC3339))
+func involvementConditions(includeTeamReviews bool) []involvementCondition {
 	reviewRequested := "user-review-requested:@me"
 	if includeTeamReviews {
 		reviewRequested = "review-requested:@me"
 	}
-	return map[string]string{
-		"authored":        "author:@me " + common,
-		"assigned":        "assignee:@me " + common,
-		"reviewRequested": "is:pr " + reviewRequested + " " + common,
-		"reviewedBy":      "is:pr reviewed-by:@me " + common,
+	return []involvementCondition{
+		{name: "authored", qualifier: "author:@me"},
+		{name: "assigned", qualifier: "assignee:@me"},
+		{name: "reviewRequested", qualifier: reviewRequested, isPullRequestOnly: true},
+		{name: "reviewedBy", qualifier: "reviewed-by:@me", isPullRequestOnly: true},
 	}
 }
 
-// openPullRequestsResult は fetchOpenPullRequests の結果。
-type openPullRequestsResult struct {
-	list          *OpenPullRequests // 取得できなかったときは nil
-	partialErrors []string
-}
-
-// fetchOpenPullRequests は自分が関わる open な PR の一覧を取得する。
-// 取得できなければ一覧を nil にし、その旨を partialErrors に載せる。
-func (c *Client) fetchOpenPullRequests(ctx context.Context) openPullRequestsResult {
+// OpenPullRequests は自分が関わる open な PR の一覧を取得する。読めない PR があっても、読めた分を返す。
+//
+// Search と分けているのは、一覧を使わない -dump に、取得のコストと待ち時間、一覧だけの失敗を負わせないため。
+// firstPages の別名にもしないのは、search が non-null のフィールドで、一覧の検索が失敗すると
+// data 全体が null になり、タイムラインまで取れなくなるため。
+func (c *Client) OpenPullRequests(ctx context.Context) (*OpenPullRequests, error) {
 	page, partialErrors, err := queryGraphQL[openPullRequestsPage](ctx, c.graphQL, openPullRequestsOperation, map[string]any{
 		"searchQuery": openPullRequestsQuery(c.includeTeamReviews),
 		"first":       MaxOpenPullRequests,
 	})
-	if err != nil {
-		return openPullRequestsResult{partialErrors: []string{"open pull requests unavailable: " + err.Error()}}
+	if isUnsupportedSearchType(err) {
+		return nil, fmt.Errorf("%w: %w", ErrOpenPullRequestsUnsupported, err)
 	}
-	return openPullRequestsResult{list: buildOpenPullRequests(page.Search, page.Viewer.Login, c.includeTeamReviews), partialErrors: partialErrors}
+	if err != nil {
+		return nil, err
+	}
+	if page.Search == nil {
+		return nil, errors.New("open pull requests: GraphQL response has no search")
+	}
+	return buildOpenPullRequests(page, c.includeTeamReviews, partialErrors), nil
 }
 
-// openPullRequestsQuery は、自分が関わる open な PR を探す検索クエリを返す。条件は searchQueries と同じ 4 つ。
+// isUnsupportedSearchType は、err が search の type に知らない値を渡したことによる検証エラーかを返す。
+// メッセージの文面でなく extensions を見るのは、文面は GitHub が予告なく変えうるため。
+func isUnsupportedSearchType(err error) bool {
+	var graphQLErr *api.GraphQLError
+	if !errors.As(err, &graphQLErr) {
+		return false
+	}
+	return slices.ContainsFunc(graphQLErr.Errors, func(e api.GraphQLErrorItem) bool {
+		return e.Extensions["code"] == "argumentLiteralsIncompatible" && e.Extensions["argumentName"] == "type"
+	})
+}
+
+// openPullRequestsQuery は、自分が関わる open な PR を探す検索クエリを返す。条件はタイムラインと同じものを OR でつなぐ。
 // searchQueries に入れないのは、そのキーの検索は fetchRemainingPages が type: ISSUE の nextPage で
 // 続きを取り、OR を含むこのクエリでは 0 件になるため。
 func openPullRequestsQuery(includeTeamReviews bool) string {
-	reviewRequested := "user-review-requested:@me"
-	if includeTeamReviews {
-		reviewRequested = "review-requested:@me"
+	var qualifiers []string
+	for _, c := range involvementConditions(includeTeamReviews) {
+		qualifiers = append(qualifiers, c.qualifier)
 	}
-	return "is:pr is:open archived:false (author:@me OR assignee:@me OR " + reviewRequested + " OR reviewed-by:@me) sort:updated-desc"
+	return "is:pr is:open archived:false (" + strings.Join(qualifiers, " OR ") + ") sort:updated-desc"
 }

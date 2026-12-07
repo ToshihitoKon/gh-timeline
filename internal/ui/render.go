@@ -216,7 +216,8 @@ func batchLines(b timeline.Batch, prevCheckedAt time.Time, opts RenderOptions) [
 			linkURL = e.Item.URL
 		}
 		tone := headerNormal
-		if isOnlyViewer := !slices.ContainsFunc(events, func(ev displayEvent) bool { return ev.Actor != opts.Viewer }); isOnlyViewer {
+		isOnlyViewer := !slices.ContainsFunc(events, func(ev displayEvent) bool { return ev.Actor != opts.Viewer })
+		if isOnlyViewer {
 			tone = headerFaint
 		}
 		lines = append(lines, newBatchLine(lineItemHeader, renderItemHeader(e.Item, tone, linkURL)))
@@ -508,6 +509,8 @@ func pushedLabel(count int) string {
 const (
 	clockLayout     = "15:04"
 	dateClockLayout = "01/02 15:04"
+	dateLayout      = "01/02"
+	yearDateLayout  = "2006/01/02"
 )
 
 // formatTimeOnDayOf は t を ref のタイムゾーンで書く。ref と同じ日なら時刻だけ、
@@ -547,31 +550,49 @@ var involvementLabelWidth = func() int {
 }()
 
 // updatedAtWidth は一覧の時刻の列の幅で、最も長い dateClockLayout に合わせる。
-var updatedAtWidth = len(dateClockLayout)
+const updatedAtWidth = len(dateClockLayout)
 
 // openPullRequestColumnGap は一覧の列の間の空白。1 つでは、右寄せした時刻と左寄せした理由がつながって読めるため 2 つにする。
 const openPullRequestColumnGap = "  "
 
-// RenderOpenPullRequests は open な PR の一覧を、件数の行に続けて "  14:03  yours      owner/repo PR#123 タイトル" の行で描画する。
+// openPullRequestList は一覧のタブに描く内容。
+type openPullRequestList struct {
+	prs       github.OpenPullRequests
+	checkedAt time.Time // prs を取得した回の開始時刻
+	// now は行の時刻の書き方を決める基準。prs より後の取得に失敗していれば、その回の開始時刻にする。
+	// checkedAt を基準にしないのは、日をまたいで取り直せずにいると、前日の更新を今日の時刻と読めてしまうため。
+	now       time.Time
+	updateErr error // prs より後の取得に失敗したときのエラー
+}
+
+// renderOpenPullRequests は open な PR の一覧を、件数の行に続けて "  14:03  yours      owner/repo PR#123 タイトル" の行で描画する。
 // 時刻は updatedAt を formatUpdatedAt で書いて右寄せし、その後ろに一覧に載った理由を出す。
-// checkedAt は一覧を取得したポーリングの開始時刻で、時刻の書き方を決める基準にする。
+// 件数の行の後には、取り直せなかったことと、読めなかった PR があることを出す。
 // 載せきれなかった分があれば、末尾に "  and N more" を出す。
-func RenderOpenPullRequests(prs github.OpenPullRequests, checkedAt time.Time, opts RenderOptions) string {
-	if prs.TotalCount == 0 && len(prs.Items) == 0 {
-		return faintStyle.Render("No open pull requests.")
-	}
+func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string {
+	prs := list.prs
+	asOf := " · as of " + formatTimeOnDayOf(list.checkedAt, list.now)
 	heading := fmt.Sprintf("%d open pull requests", prs.TotalCount)
-	if prs.TotalCount == 1 {
+	switch prs.TotalCount {
+	case 0:
+		heading = "No open pull requests"
+	case 1:
 		heading = "1 open pull request"
 	}
-	lines := []string{faintStyle.Render(heading)}
+	lines := []string{faintStyle.Render(heading + asOf)}
+	if list.updateErr != nil {
+		lines = append(lines, draftStyle.Render("could not update: "+oneLine(list.updateErr.Error())))
+	}
+	if prs.NumUnreadable > 0 {
+		lines = append(lines, draftStyle.Render(fmt.Sprintf("%d could not be read: %s", prs.NumUnreadable, strings.Join(prs.PartialErrors, "; "))))
+	}
 	headerIndent := strings.Repeat(" ", len(eventIndent)+updatedAtWidth+len(openPullRequestColumnGap)+involvementLabelWidth+len(openPullRequestColumnGap))
 	for _, pr := range prs.Items {
 		var linkURL string
 		if opts.IsTUI {
 			linkURL = pr.URL
 		}
-		updatedAt := fmt.Sprintf("%*s", updatedAtWidth, formatUpdatedAt(pr.UpdatedAt, checkedAt))
+		updatedAt := fmt.Sprintf("%*s", updatedAtWidth, formatUpdatedAt(pr.UpdatedAt, list.now))
 		// 自分の PR も薄くしない。一覧は自分が抱えている PR を見るためのもので、自分の PR こそ目に入ってほしいため
 		tone := headerNormal
 		if pr.IsDraft {
@@ -583,7 +604,7 @@ func RenderOpenPullRequests(prs github.OpenPullRequests, checkedAt time.Time, op
 			lines = append(lines, headerIndent+renderURL(pr.URL, linkURL))
 		}
 	}
-	if more := prs.TotalCount - len(prs.Items); more > 0 {
+	if more := prs.TotalCount - len(prs.Items) - prs.NumUnreadable; more > 0 {
 		lines = append(lines, eventIndent+faintStyle.Render(fmt.Sprintf("and %d more", more)))
 	}
 	for i, l := range lines {
@@ -604,17 +625,18 @@ func renderInvolvement(involvement github.Involvement) string {
 
 // formatUpdatedAt は一覧の時刻を、now から離れるほど粗く書く。今日なら時刻、今月なら日付と時刻、
 // 今年なら日付、それより前なら年月日。年を出さないと、去年以前の更新が今年の同じ日付のものと見分けられないため。
+//
+// now より後の更新は時刻だけで書く。now は取得の開始時刻で、応答までの間に更新された PR が日や月の境目をまたぐと、
+// 直前の更新なのに粗い日付で出てしまうため。
 func formatUpdatedAt(t, now time.Time) string {
 	t = t.In(now.Location())
-	ty, tm, td := t.Date()
-	ny, nm, nd := now.Date()
 	switch {
-	case ty == ny && tm == nm && td == nd:
+	case t.After(now):
 		return t.Format(clockLayout)
-	case ty == ny && tm == nm:
-		return t.Format(dateClockLayout)
-	case ty == ny:
-		return t.Format("01/02")
+	case t.Year() == now.Year() && t.Month() == now.Month():
+		return formatTimeOnDayOf(t, now)
+	case t.Year() == now.Year():
+		return t.Format(dateLayout)
 	}
-	return t.Format("2006/01/02")
+	return t.Format(yearDateLayout)
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -368,9 +369,7 @@ var underlineSGR = regexp.MustCompile(`\x1b\[(?:[0-9:]*;)*4(?:;[0-9:]*)*m`)
 
 func TestRenderBatches_LinkedTextIsUnderlined(t *testing.T) {
 	// テストの実行環境は色を出さない設定になり、下線も出なくなるため、色を出す設定に切り替える
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	useANSI256(t)
 
 	b := timeline.Batch{
 		CheckedAt: timeAt(14, 5),
@@ -522,9 +521,7 @@ func TestBatchRenderCache_KeepsRenderedBatchesOnResizeAndMarkRead(t *testing.T) 
 
 func TestRenderBatches_ViewerEventLineIsOnlyFaint(t *testing.T) {
 	// テストの実行環境は色を出さない設定になるため、色を出す設定に切り替える
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	useANSI256(t)
 
 	request := ev(github.EventReviewRequested, "me", 14, 0)
 	request.Target = "alice"
@@ -578,15 +575,21 @@ func TestBatchRenderCache_MatchesUncachedRenderWhenReadStateOrOptionsChange(t *t
 	}
 }
 
+// useANSI256 は、テストの間だけ lipgloss が 256 色で色を出すようにする。
+// テストの実行環境は色を出さない設定になり、色や下線、反転表示を見分けられないため。
+func useANSI256(t *testing.T) {
+	t.Helper()
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+}
+
 // openPR は o/r の、自分が作った open な PR を作る。
 func openPR(number int, title string, updatedAt time.Time) github.OpenPullRequest {
-	return github.OpenPullRequest{
-		Item: github.Item{
-			Kind: github.KindPullRequest, Repo: "o/r", Number: number, Title: title,
-			URL: fmt.Sprintf("https://github.com/o/r/pull/%d", number), State: "OPEN", UpdatedAt: updatedAt,
-		},
-		Involvement: github.InvolvementAuthor,
-	}
+	item := entry().Item
+	item.Number, item.Title, item.UpdatedAt = number, title, updatedAt
+	item.URL = fmt.Sprintf("https://github.com/o/r/pull/%d", number)
+	return github.OpenPullRequest{Item: item, Involvement: github.InvolvementAuthor}
 }
 
 // involvedPR は openPR の、一覧に載った理由を involvement に変えたもの。
@@ -596,32 +599,42 @@ func involvedPR(number int, updatedAt time.Time, involvement github.Involvement)
 	return pr
 }
 
+// openPullRequestsOf は items だけがヒットした一覧を作る。
+func openPullRequestsOf(items ...github.OpenPullRequest) github.OpenPullRequests {
+	return github.OpenPullRequests{TotalCount: len(items), Items: items}
+}
+
+// renderListAt1405 は 14:05 に取得した prs を、同じ 14:05 を基準に描画する。
+func renderListAt1405(prs github.OpenPullRequests, opts RenderOptions) string {
+	return renderOpenPullRequests(openPullRequestList{prs: prs, checkedAt: timeAt(14, 5), now: timeAt(14, 5)}, opts)
+}
+
 func TestRenderOpenPullRequests_AlignsTimeAndReasonColumns(t *testing.T) {
-	prs := github.OpenPullRequests{TotalCount: 4, Items: []github.OpenPullRequest{
+	prs := openPullRequestsOf(
 		involvedPR(4, timeAt(14, 3), github.InvolvementAuthor),
 		involvedPR(3, timeAt(-1, 59), github.InvolvementReviewRequested), // 同じ月の前日 23:59
 		involvedPR(2, time.Date(2026, 10, 2, 9, 0, 0, 0, jst), github.InvolvementAssigned),
 		involvedPR(1, time.Date(2025, 12, 30, 9, 0, 0, 0, jst), github.InvolvementReviewed),
-	}}
-	got := ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{Viewer: "me"}))
+	)
+	got := ansi.Strip(renderListAt1405(prs, RenderOptions{}))
 	want := strings.Join([]string{
-		"4 open pull requests",
+		"4 open pull requests · as of 14:05",
 		"        14:03  yours      o/r PR#4 PR 4",
 		"  11/19 23:59  requested  o/r PR#3 PR 3",
 		"        10/02  assigned   o/r PR#2 PR 2",
 		"   2025/12/30  reviewed   o/r PR#1 PR 1",
 	}, "\n")
 	if got != want {
-		t.Errorf("RenderOpenPullRequests =\n%s\nwant\n%s", got, want)
+		t.Errorf("renderOpenPullRequests =\n%s\nwant\n%s", got, want)
 	}
 }
 
 func TestRenderOpenPullRequests_LabelsTeamAndUnknownReasons(t *testing.T) {
-	prs := github.OpenPullRequests{TotalCount: 2, Items: []github.OpenPullRequest{
+	prs := openPullRequestsOf(
 		involvedPR(2, timeAt(14, 0), github.InvolvementTeamReviewRequested),
 		involvedPR(1, timeAt(14, 0), github.InvolvementUnknown),
-	}}
-	lines := strings.Split(ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{})), "\n")
+	)
+	lines := strings.Split(ansi.Strip(renderListAt1405(prs, RenderOptions{})), "\n")
 	for i, want := range map[int]string{1: "  team       ", 2: "  involved   "} {
 		if !strings.Contains(lines[i], want) {
 			t.Errorf("line %q does not contain %q", lines[i], want)
@@ -630,15 +643,12 @@ func TestRenderOpenPullRequests_LabelsTeamAndUnknownReasons(t *testing.T) {
 }
 
 func TestRenderOpenPullRequests_HighlightsReviewRequested(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
-
-	prs := github.OpenPullRequests{TotalCount: 2, Items: []github.OpenPullRequest{
+	useANSI256(t)
+	prs := openPullRequestsOf(
 		involvedPR(2, timeAt(14, 0), github.InvolvementReviewRequested),
 		involvedPR(1, timeAt(14, 0), github.InvolvementReviewed),
-	}}
-	lines := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}), "\n")
+	)
+	lines := strings.Split(renderListAt1405(prs, RenderOptions{}), "\n")
 	if want := actionStyle.Render("requested"); !strings.Contains(lines[1], want) {
 		t.Errorf("line %q does not color requested like an action %q", lines[1], want)
 	}
@@ -648,17 +658,24 @@ func TestRenderOpenPullRequests_HighlightsReviewRequested(t *testing.T) {
 }
 
 func TestRenderOpenPullRequests_SingularHeading(t *testing.T) {
-	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))}}
-	got := ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}))
-	if first, _, _ := strings.Cut(got, "\n"); first != "1 open pull request" {
-		t.Errorf("first line = %q, want %q", first, "1 open pull request")
+	got := ansi.Strip(renderListAt1405(openPullRequestsOf(openPR(1, "Only", timeAt(14, 0))), RenderOptions{}))
+	if first, _, _ := strings.Cut(got, "\n"); first != "1 open pull request · as of 14:05" {
+		t.Errorf("first line = %q, want %q", first, "1 open pull request · as of 14:05")
 	}
 }
 
 func TestRenderOpenPullRequests_Empty(t *testing.T) {
-	got := ansi.Strip(RenderOpenPullRequests(github.OpenPullRequests{}, timeAt(14, 5), RenderOptions{}))
-	if got != "No open pull requests." {
-		t.Errorf("RenderOpenPullRequests = %q, want %q", got, "No open pull requests.")
+	got := ansi.Strip(renderListAt1405(github.OpenPullRequests{}, RenderOptions{}))
+	if want := "No open pull requests · as of 14:05"; got != want {
+		t.Errorf("renderOpenPullRequests = %q, want %q", got, want)
+	}
+}
+
+func TestRenderOpenPullRequests_AsOfHasDateOnAnotherDay(t *testing.T) {
+	list := openPullRequestList{prs: openPullRequestsOf(openPR(1, "Only", timeAt(-2, 0))), checkedAt: timeAt(-1, 0), now: timeAt(8, 0)}
+	got := ansi.Strip(renderOpenPullRequests(list, RenderOptions{}))
+	if first, _, _ := strings.Cut(got, "\n"); first != "1 open pull request · as of 11/19 23:00" {
+		t.Errorf("first line = %q, want the date of the fetch on another day", first)
 	}
 }
 
@@ -667,64 +684,85 @@ func TestRenderOpenPullRequests_ShowsMoreWhenTruncated(t *testing.T) {
 	for i := range github.MaxOpenPullRequests {
 		prs.Items = append(prs.Items, openPR(i+1, "PR", timeAt(14, 0)))
 	}
-	lines := strings.Split(ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{})), "\n")
-	if first := lines[0]; first != "54 open pull requests" {
-		t.Errorf("first line = %q, want %q", first, "54 open pull requests")
+	lines := strings.Split(ansi.Strip(renderListAt1405(prs, RenderOptions{})), "\n")
+	if first := lines[0]; first != "54 open pull requests · as of 14:05" {
+		t.Errorf("first line = %q, want %q", first, "54 open pull requests · as of 14:05")
 	}
 	if last := lines[len(lines)-1]; last != "  and 4 more" {
 		t.Errorf("last line = %q, want %q", last, "  and 4 more")
 	}
 }
 
-func TestRenderOpenPullRequests_ShowURL(t *testing.T) {
-	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))}}
-	got := ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{ShowURL: true}))
+func TestRenderOpenPullRequests_ShowsUnreadableApartFromMore(t *testing.T) {
+	prs := github.OpenPullRequests{
+		TotalCount:    3,
+		Items:         []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))},
+		NumUnreadable: 2,
+		PartialErrors: []string{"Resource protected by organization SAML enforcement."},
+	}
+	got := ansi.Strip(renderListAt1405(prs, RenderOptions{}))
 	want := strings.Join([]string{
-		"1 open pull request",
+		"3 open pull requests · as of 14:05",
+		"2 could not be read: Resource protected by organization SAML enforcement.",
+		"        14:00  yours      o/r PR#1 Only",
+	}, "\n")
+	if got != want {
+		t.Errorf("renderOpenPullRequests =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRenderOpenPullRequests_ShowsUpdateError(t *testing.T) {
+	list := openPullRequestList{
+		prs:       openPullRequestsOf(openPR(1, "Only", timeAt(14, 0))),
+		checkedAt: timeAt(14, 5), now: timeAt(14, 10),
+		updateErr: errors.New("gh api:\nHTTP 502"),
+	}
+	lines := strings.Split(ansi.Strip(renderOpenPullRequests(list, RenderOptions{})), "\n")
+	if got, want := lines[1], "could not update: gh api: HTTP 502"; got != want {
+		t.Errorf("line after the heading = %q, want %q", got, want)
+	}
+}
+
+func TestRenderOpenPullRequests_ShowURL(t *testing.T) {
+	got := ansi.Strip(renderListAt1405(openPullRequestsOf(openPR(1, "Only", timeAt(14, 0))), RenderOptions{ShowURL: true}))
+	want := strings.Join([]string{
+		"1 open pull request · as of 14:05",
 		"        14:00  yours      o/r PR#1 Only",
 		"                          https://github.com/o/r/pull/1", // 見出しの書き出しにそろえる
 	}, "\n")
 	if got != want {
-		t.Errorf("RenderOpenPullRequests =\n%s\nwant\n%s", got, want)
+		t.Errorf("renderOpenPullRequests =\n%s\nwant\n%s", got, want)
 	}
 }
 
 func TestRenderOpenPullRequests_HyperlinksOnlyInTUI(t *testing.T) {
-	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))}}
+	prs := openPullRequestsOf(openPR(1, "Only", timeAt(14, 0)))
 	url := prs.Items[0].URL
 
-	lines := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{IsTUI: true}), "\n")
+	lines := strings.Split(renderListAt1405(prs, RenderOptions{IsTUI: true}), "\n")
 	before, inside, after, ok := splitHyperlink(lines[1], url)
 	if !ok || ansi.Strip(before) != "        14:00  yours      " || ansi.Strip(inside) != "o/r PR#1" || ansi.Strip(after) != " Only" {
 		t.Errorf("line %q: want only %q linked to %s", lines[1], "o/r PR#1", url)
 	}
-	if got := RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}); strings.Contains(got, "\x1b]8;") {
-		t.Errorf("RenderOpenPullRequests has a hyperlink without IsTUI:\n%q", got)
+	if got := renderListAt1405(prs, RenderOptions{}); strings.Contains(got, "\x1b]8;") {
+		t.Errorf("renderOpenPullRequests has a hyperlink without IsTUI:\n%q", got)
 	}
 }
 
 func TestRenderOpenPullRequests_TitleIsNotFaint(t *testing.T) {
-	// 色を出す設定でないと、薄く描いたかどうかを見分けられない
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
-
-	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Mine", timeAt(14, 0))}}
-	line := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{Viewer: "me"}), "\n")[1]
+	useANSI256(t)
+	line := strings.Split(renderListAt1405(openPullRequestsOf(openPR(1, "Mine", timeAt(14, 0))), RenderOptions{}), "\n")[1]
 	if want := textStyle.Render("Mine"); !strings.HasSuffix(line, want) {
 		t.Errorf("line %q does not end with the title in the title color %q", line, want)
 	}
 }
 
 func TestRenderOpenPullRequests_DraftHeaderIsGray(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
-
+	useANSI256(t)
 	draft := openPR(1, "Draft", timeAt(14, 0))
 	draft.IsDraft = true
-	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{draft}}
-	line := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}), "\n")[1]
+	prs := openPullRequestsOf(draft)
+	line := strings.Split(renderListAt1405(prs, RenderOptions{}), "\n")[1]
 	if want := draftStyle.Render("Draft"); !strings.HasSuffix(line, want) {
 		t.Errorf("line %q does not end with the draft title in gray %q", line, want)
 	}
@@ -733,7 +771,7 @@ func TestRenderOpenPullRequests_DraftHeaderIsGray(t *testing.T) {
 	}
 
 	// リンクにしたときも、下線を引いたまま灰色にする
-	linked := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{IsTUI: true}), "\n")[1]
+	linked := strings.Split(renderListAt1405(prs, RenderOptions{IsTUI: true}), "\n")[1]
 	if want := draftStyle.Underline(true).Render("o/r"); !strings.Contains(linked, want) {
 		t.Errorf("line %q does not have the linked draft repository in gray %q", linked, want)
 	}
@@ -741,9 +779,17 @@ func TestRenderOpenPullRequests_DraftHeaderIsGray(t *testing.T) {
 
 func TestRenderOpenPullRequests_TruncatesToWidth(t *testing.T) {
 	prs := github.OpenPullRequests{TotalCount: 60, Items: []github.OpenPullRequest{openPR(1, "A rather long title", timeAt(14, 0))}}
-	for _, line := range strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{Width: 20, ShowURL: true}), "\n") {
+	for _, line := range strings.Split(renderListAt1405(prs, RenderOptions{Width: 20, ShowURL: true}), "\n") {
 		if w := ansi.StringWidth(line); w > 20 {
 			t.Errorf("line %q width = %d, want <= 20", ansi.Strip(line), w)
 		}
+	}
+}
+
+func TestFormatUpdatedAt_UpdateAfterTheFetchStartedIsClock(t *testing.T) {
+	// 取得を月末の 23:59:59 に始め、応答までの間に翌月 1 日に更新された
+	now := time.Date(2026, 11, 30, 23, 59, 59, 0, jst)
+	if got := formatUpdatedAt(time.Date(2026, 12, 1, 0, 0, 2, 0, jst), now); got != "00:00" {
+		t.Errorf("formatUpdatedAt = %q, want %q (just updated)", got, "00:00")
 	}
 }

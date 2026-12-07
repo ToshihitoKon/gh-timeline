@@ -9,9 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 
 	"github.com/ToshihitoKon/gh-timeline/internal/github"
 	"github.com/ToshihitoKon/gh-timeline/internal/timeline"
@@ -30,26 +28,55 @@ func TestModel_ViewKeepsHyperlinks(t *testing.T) {
 type fakeFetcher struct {
 	result github.SearchResult
 	err    error
+	// openPullRequests と openPullRequestsErr は一覧の取得の結果。両方 nil なら 0 件の一覧を返す。
+	openPullRequests    *github.OpenPullRequests
+	openPullRequestsErr error
 }
 
 func (f fakeFetcher) Search(context.Context, time.Time) (github.SearchResult, error) {
 	return f.result, f.err
 }
 
-// runCmd は tea.Cmd を実行し、返ってきた Msg を返す。
-func runCmd(t *testing.T, cmd tea.Cmd) tea.Msg {
+func (f fakeFetcher) OpenPullRequests(context.Context) (*github.OpenPullRequests, error) {
+	if f.openPullRequests == nil && f.openPullRequestsErr == nil {
+		return &github.OpenPullRequests{}, nil
+	}
+	return f.openPullRequests, f.openPullRequestsErr
+}
+
+// runCmd は tea.Cmd を実行し、返ってきた Msg を返す。tea.Batch でまとめた Cmd は、それぞれを実行した Msg を順に返す。
+func runCmd(t *testing.T, cmd tea.Cmd) []tea.Msg {
 	t.Helper()
 	if cmd == nil {
 		t.Fatal("cmd is nil")
 	}
-	return cmd()
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		return []tea.Msg{msg}
+	}
+	var msgs []tea.Msg
+	for _, c := range batch {
+		msgs = append(msgs, runCmd(t, c)...)
+	}
+	return msgs
 }
 
-func newReadyModel(f timeline.Fetcher) Model {
+// deliverCmd は cmd を実行して返ってきた Msg を m に流す。Update が返した Cmd は実行しない。
+func deliverCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	for _, msg := range runCmd(t, cmd) {
+		next, _ := m.Update(msg)
+		m = next.(Model)
+	}
+	return m
+}
+
+func newReadyModel(f Fetcher) Model {
 	return newReadyModelWithHeight(f, 20)
 }
 
-func newReadyModelWithHeight(f timeline.Fetcher, height int) Model {
+func newReadyModelWithHeight(f Fetcher, height int) Model {
 	m := NewModel(f, timeline.NewTracker(time.Now().Add(-time.Hour)), 5*time.Minute, false)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
 	return next.(Model)
@@ -64,8 +91,7 @@ func TestModel_FetchAppendsBatchOnlyWhenUpdated(t *testing.T) {
 	if !m.isFetching {
 		t.Fatal("isFetching = false after poll tick")
 	}
-	next, _ = m.Update(runCmd(t, cmd))
-	m = next.(Model)
+	m = deliverCmd(t, m, cmd)
 	if len(m.batches) != 1 {
 		t.Fatalf("batches = %d, want 1", len(m.batches))
 	}
@@ -84,8 +110,7 @@ func TestModel_FirstFetchWithNoUpdatesReplacesLoading(t *testing.T) {
 	}
 
 	next, cmd := m.Update(pollTickMsg{seq: 0})
-	next, _ = next.(Model).Update(runCmd(t, cmd))
-	view := next.(Model).View()
+	view := deliverCmd(t, next.(Model), cmd).View()
 
 	if strings.Contains(view, "Loading...") {
 		t.Errorf("view still shows Loading...:\n%s", view)
@@ -144,8 +169,7 @@ func TestModel_StalePollTickIgnoredAfterManualRefresh(t *testing.T) {
 	if _, tickCmd := m.Update(pollTickMsg{seq: 0}); tickCmd != nil {
 		t.Error("stale poll tick started another fetch while fetching")
 	}
-	next, _ = m.Update(runCmd(t, cmd))
-	m = next.(Model)
+	m = deliverCmd(t, m, cmd)
 	if _, tickCmd := m.Update(pollTickMsg{seq: 0}); tickCmd != nil {
 		t.Error("stale poll tick started another fetch after the refresh finished")
 	}
@@ -325,19 +349,26 @@ func TestModel_FetchErrorShownInFooter(t *testing.T) {
 
 var tKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")}
 
-// press は key を Model に流す。
 func press(m Model, key tea.KeyMsg) Model {
 	next, _ := m.Update(key)
 	return next.(Model)
 }
 
-// withOpenPullRequests は、open な PR の一覧に items が載った取得結果を返す。
-func withOpenPullRequests(items ...github.OpenPullRequest) github.SearchResult {
-	return github.SearchResult{Viewer: "me", OpenPullRequests: &github.OpenPullRequests{TotalCount: len(items), Items: items}}
+// deliverOpenPullRequests は、startedAt に始めた一覧の取得が prs と err を返した状況を Model に流す。
+func deliverOpenPullRequests(m Model, startedAt time.Time, prs *github.OpenPullRequests, err error) Model {
+	m.openPullRequests.isFetching = true
+	next, _ := m.Update(openPullRequestsFetchedMsg{startedAt: startedAt, prs: prs, err: err})
+	return next.(Model)
+}
+
+// applyOpenPullRequests は、一覧の取得が成功し、items だけが載った一覧が返ってきた状況を Model に流す。
+func applyOpenPullRequests(m Model, items ...github.OpenPullRequest) Model {
+	prs := openPullRequestsOf(items...)
+	return deliverOpenPullRequests(m, time.Now(), &prs, nil)
 }
 
 func TestModel_TTogglesTabs(t *testing.T) {
-	m := applyResult(newReadyModel(fakeFetcher{}), withOpenPullRequests(openPR(9, "Listed", time.Now())))
+	m := applyOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), openPR(9, "Listed", time.Now()))
 
 	m = press(m, tKey)
 	if view := ansi.Strip(m.View()); !strings.Contains(view, "o/r PR#9 Listed") {
@@ -349,9 +380,14 @@ func TestModel_TTogglesTabs(t *testing.T) {
 	}
 }
 
+// viewLineRaw は View の i 行目を、色を残したまま返す。
+func viewLineRaw(m Model, i int) string {
+	return strings.Split(m.View(), "\n")[i]
+}
+
 // viewLine は View の i 行目を、色を除いて返す。
 func viewLine(m Model, i int) string {
-	return ansi.Strip(strings.Split(m.View(), "\n")[i])
+	return ansi.Strip(viewLineRaw(m, i))
 }
 
 func TestModel_TabLineShowsTabsAndOpenPullRequestCount(t *testing.T) {
@@ -359,24 +395,19 @@ func TestModel_TabLineShowsTabsAndOpenPullRequestCount(t *testing.T) {
 	if got, want := viewLine(m, 1), " timeline │ open PRs "; got != want {
 		t.Errorf("tab line before fetching = %q, want %q", got, want)
 	}
-	m = applyResult(m, github.SearchResult{Viewer: "me", OpenPullRequests: &github.OpenPullRequests{TotalCount: 54}})
+	m = deliverOpenPullRequests(m, time.Now(), &github.OpenPullRequests{TotalCount: 54}, nil)
 	if got, want := viewLine(m, 1), " timeline │ open PRs (54) "; got != want {
 		t.Errorf("tab line = %q, want %q", got, want)
 	}
 }
 
 func TestModel_TabLineReversesActiveTab(t *testing.T) {
-	// 色を出す設定でないと、反転表示を見分けられない
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
-
+	useANSI256(t)
 	m := newReadyModel(fakeFetcher{})
-	tabLine := func(m Model) string { return strings.Split(m.View(), "\n")[1] }
-	if got, want := tabLine(m), activeTabStyle.Render(" timeline "); !strings.HasPrefix(got, want) {
+	if got, want := viewLineRaw(m, 1), activeTabStyle.Render(" timeline "); !strings.HasPrefix(got, want) {
 		t.Errorf("tab line = %q, want it to start with the reversed %q", got, want)
 	}
-	if got, want := tabLine(press(m, tKey)), activeTabStyle.Render(" open PRs "); !strings.HasSuffix(got, want) {
+	if got, want := viewLineRaw(press(m, tKey), 1), activeTabStyle.Render(" open PRs "); !strings.HasSuffix(got, want) {
 		t.Errorf("tab line = %q, want it to end with the reversed %q", got, want)
 	}
 }
@@ -389,6 +420,19 @@ func TestModel_TitleLineRightAlignsStatus(t *testing.T) {
 	}
 	if w := ansi.StringWidth(got); w != 80 {
 		t.Errorf("title line width = %d, want 80 (the status right-aligned)", w)
+	}
+}
+
+func TestModel_TitleLineDropsIntervalWhenLoginIsLong(t *testing.T) {
+	login := strings.Repeat("a", 27)
+	m, _ := deliverFetch(newReadyModel(fakeFetcher{}), time.Date(2026, 11, 20, 11, 45, 0, 0, time.Local), github.SearchResult{Viewer: login}, nil)
+	got := viewLine(m, 0)
+	// 間隔を落としてでも、次の取得の時刻を切らずに出す
+	if !strings.Contains(got, "checked 11:45 · next ") || strings.Contains(got, "every") {
+		t.Errorf("title line = %q, want the status without the interval", got)
+	}
+	if next := strings.Split(got, "next ")[1]; len(next) != len("11:50") {
+		t.Errorf("title line = %q, want the whole next poll time", got)
 	}
 }
 
@@ -417,31 +461,153 @@ func TestModel_FooterPerTab(t *testing.T) {
 	}
 }
 
+func TestModel_FooterSeparatesWarningLikeKeys(t *testing.T) {
+	m := applyResult(newReadyModel(fakeFetcher{}), github.SearchResult{Viewer: "me", Truncated: true})
+	want := fmt.Sprintf("some results were truncated: over %d hits  ↑/↓: scroll", github.MaxSearchHits)
+	if got := ansi.Strip(m.footer()); !strings.HasPrefix(got, want) {
+		t.Errorf("footer = %q, want it to start with %q", got, want)
+	}
+}
+
 func TestModel_OpenPullRequestsLoadingBeforeFirstFetch(t *testing.T) {
-	m := press(newReadyModel(fakeFetcher{}), tKey)
+	// タイムラインの取得が先に終わっても、一覧の取得が終わるまでは Loading... のまま
+	m := press(applyFetch(newReadyModel(fakeFetcher{})), tKey)
 	if view := m.View(); !strings.Contains(view, "Loading...") {
 		t.Errorf("open PRs tab before the first fetch does not show Loading...:\n%s", view)
 	}
 }
 
-func TestModel_FetchErrorKeepsOpenPullRequests(t *testing.T) {
-	m := applyResult(newReadyModel(fakeFetcher{}), withOpenPullRequests(openPR(9, "Listed", time.Now())))
-	m = press(failFetch(m), tKey)
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "o/r PR#9 Listed") {
-		t.Errorf("open pull requests lost after a failed fetch:\n%s", view)
+func TestModel_PollFetchesTimelineAndOpenPullRequests(t *testing.T) {
+	f := fakeFetcher{result: github.SearchResult{Viewer: "me"}, openPullRequests: &github.OpenPullRequests{TotalCount: 3}}
+	_, cmd := newReadyModel(f).Update(pollTickMsg{seq: 0})
+	var hasTimeline, hasOpenPullRequests bool
+	for _, msg := range runCmd(t, cmd) {
+		switch msg.(type) {
+		case fetchedMsg:
+			hasTimeline = true
+		case openPullRequestsFetchedMsg:
+			hasOpenPullRequests = true
+		}
+	}
+	if !hasTimeline || !hasOpenPullRequests {
+		t.Errorf("poll fetched timeline = %v, open pull requests = %v; want both", hasTimeline, hasOpenPullRequests)
 	}
 }
 
-func TestModel_NilOpenPullRequestsKeepsPrevious(t *testing.T) {
-	m := applyResult(newReadyModel(fakeFetcher{}), github.SearchResult{Viewer: "me"})
-	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "Open pull requests unavailable.") {
-		t.Errorf("open PRs tab without a list does not say unavailable:\n%s", view)
+// blockingFetcher は、release を閉じるまで一覧の取得から戻らない。
+type blockingFetcher struct {
+	fakeFetcher
+	release chan struct{}
+}
+
+func (f blockingFetcher) OpenPullRequests(ctx context.Context) (*github.OpenPullRequests, error) {
+	<-f.release
+	return f.fakeFetcher.OpenPullRequests(ctx)
+}
+
+func TestModel_TimelineDoesNotWaitForOpenPullRequests(t *testing.T) {
+	f := blockingFetcher{fakeFetcher: fakeFetcher{result: github.SearchResult{Viewer: "me", Items: []github.Item{newItem(1, 1)}}}, release: make(chan struct{})}
+	t.Cleanup(func() { close(f.release) })
+	next, cmd := newReadyModel(f).Update(pollTickMsg{seq: 0})
+	m := next.(Model)
+
+	// 一覧の取得を待ってから返す作りだとここで止まるため、Cmd の実行ごと別の goroutine で行う
+	msgs := make(chan tea.Msg, 2)
+	go func() {
+		msg := cmd()
+		batch, ok := msg.(tea.BatchMsg)
+		if !ok {
+			msgs <- msg
+			return
+		}
+		for _, c := range batch {
+			go func() { msgs <- c() }()
+		}
+	}()
+	select {
+	case msg := <-msgs:
+		next, _ := m.Update(msg)
+		m = next.(Model)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no fetch returned while the open pull requests fetch is blocked")
+	}
+	if m.isFetching || len(m.batches) != 1 {
+		t.Errorf("isFetching = %v, batches = %d; want the timeline updated without the list", m.isFetching, len(m.batches))
 	}
 
-	m = applyResult(m, withOpenPullRequests(openPR(9, "Listed", time.Now())))
-	m = applyResult(m, github.SearchResult{Viewer: "me"})
-	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "o/r PR#9 Listed") {
-		t.Errorf("open pull requests lost when the search returned null:\n%s", view)
+	// 一覧の取得が終わる前の取得（r キーなど）では、一覧を重ねて取りに行かない。
+	// 一覧の取得は release まで戻らないため、Cmd を実行せず、タイムラインの取得だけかを確かめる。
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if msg := cmd(); !isFetchedMsg(msg) {
+		t.Errorf("r returned %T, want only the timeline fetch while the open pull requests fetch is running", msg)
+	}
+}
+
+func isFetchedMsg(msg tea.Msg) bool {
+	_, ok := msg.(fetchedMsg)
+	return ok
+}
+
+func TestModel_OpenPullRequestsErrorStaysOutOfFooter(t *testing.T) {
+	m := deliverOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), time.Now(), nil, errors.New("boom"))
+	if footer := ansi.Strip(m.footer()); strings.Contains(footer, "boom") {
+		t.Errorf("footer = %q, want no open pull requests error", footer)
+	}
+	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "Open pull requests unavailable: boom") {
+		t.Errorf("open PRs tab without a list does not say why it is unavailable:\n%s", view)
+	}
+}
+
+func TestModel_OpenPullRequestsErrorKeepsPreviousList(t *testing.T) {
+	fetchedAt := time.Date(2026, 11, 19, 23, 0, 0, 0, time.Local)
+	listed := openPullRequestsOf(openPR(9, "Listed", time.Date(2026, 11, 19, 22, 0, 0, 0, time.Local)))
+	m := deliverOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), fetchedAt, &listed, nil)
+	m = deliverOpenPullRequests(m, fetchedAt.Add(9*time.Hour), nil, errors.New("boom"))
+
+	view := ansi.Strip(press(m, tKey).View())
+	for _, want := range []string{
+		"1 open pull request · as of 11/19 23:00",
+		"could not update: boom",
+		// 前日の更新を、今日の時刻と読めないよう日付付きで書く
+		"  11/19 22:00  yours      o/r PR#9 Listed",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("open PRs tab after a failed update does not contain %q:\n%s", want, view)
+		}
+	}
+
+	// 次に取得できれば、取得できなかった旨を消す
+	m = applyOpenPullRequests(m, openPR(9, "Listed", time.Now()))
+	if view := ansi.Strip(press(m, tKey).View()); strings.Contains(view, "could not update") {
+		t.Errorf("open PRs tab still says it could not update after a successful fetch:\n%s", view)
+	}
+}
+
+func TestModel_StopsFetchingUnsupportedOpenPullRequests(t *testing.T) {
+	unsupported := fmt.Errorf("%w: invalid type", github.ErrOpenPullRequestsUnsupported)
+	m := deliverOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), time.Now(), nil, unsupported)
+	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "This GitHub host cannot search open pull requests.") {
+		t.Errorf("open PRs tab does not say the host cannot search them:\n%s", view)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	for _, msg := range runCmd(t, cmd) {
+		if _, ok := msg.(openPullRequestsFetchedMsg); ok {
+			t.Error("fetched open pull requests again although the host cannot search them")
+		}
+	}
+}
+
+func TestModel_ResizeRendersHiddenOpenPullRequestsOnSwitch(t *testing.T) {
+	m := applyOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), openPR(9, "Listed", time.Now()))
+	m.openPullRequestsView.SetContent("not re-rendered")
+
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	m = next.(Model)
+	if got := m.openPullRequestsView.View(); !strings.Contains(got, "not re-rendered") {
+		t.Errorf("hidden open PRs tab was re-rendered on resize:\n%s", got)
+	}
+	if got := ansi.Strip(press(m, tKey).View()); !strings.Contains(got, "o/r PR#9 Listed") {
+		t.Errorf("open PRs tab was not re-rendered when shown after a resize:\n%s", got)
 	}
 }
 
