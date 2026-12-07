@@ -25,6 +25,9 @@ var firstPagesOperation string
 //go:embed next_page.graphql
 var nextPageOperation string
 
+//go:embed open_pull_requests.graphql
+var openPullRequestsOperation string
+
 // 操作ごとに別の文書にして送る。go-gh の GraphQLClient は operationName を送れず、
 // 1 つの文書に操作が 2 つあると、GitHub はどちらを実行するか決められずに失敗するため。
 var (
@@ -141,7 +144,40 @@ type SearchResult struct {
 	// GraphQL のエラーは、SAML SSO を強制する org の PR / issue に gh のトークンが認可されていない場合などに出る。
 	// push を取得できなかった PR があれば、その件数も載せる。
 	PartialErrors []string
+	// OpenPullRequests は、自分が関わる open な PR の一覧。検索結果が null で取得できなかったときは nil。
+	OpenPullRequests *OpenPullRequests
 }
+
+// MaxOpenPullRequests は open な PR の一覧に載せる件数の上限。updatedAt の新しい順に並べると
+// 見たい PR はふつう 20 件ほどに収まり、50 件はその余裕をみた値。
+const MaxOpenPullRequests = 50
+
+// OpenPullRequests は自分が関わる open な PR の一覧。
+type OpenPullRequests struct {
+	Items      []OpenPullRequest // updatedAt の新しい順、MaxOpenPullRequests 件まで
+	TotalCount int               // 検索にヒットした件数。Items より多ければ、その分を載せきれていない
+}
+
+// OpenPullRequest は一覧に載った PR と、載った理由。Item の Events は空。
+type OpenPullRequest struct {
+	Item
+	Involvement Involvement
+}
+
+// Involvement は、open な PR が一覧に載った理由になった自分との関係。複数に当てはまるときは、定義の順で先のものを選ぶ。
+type Involvement int
+
+const (
+	// InvolvementUnknown は、検索には当たったが、どの関係かを応答から判断できなかったもの。
+	InvolvementUnknown Involvement = iota
+	InvolvementAuthor
+	InvolvementReviewRequested
+	InvolvementAssigned
+	InvolvementReviewed
+	// InvolvementTeamReviewRequested は、-team-reviews のときに、ほかのどれにも当てはまらなかったもの。
+	// 所属チームへの依頼を直接は確かめず、個人の関係が無いことから推し量る。
+	InvolvementTeamReviewRequested
+)
 
 // Client は自分が関わる PR / issue を検索する。
 type Client struct {
@@ -218,6 +254,14 @@ func describeTimeout(ctx context.Context, err error) error {
 // Search は since 以降に更新された、自分が関わる PR / issue を取得する。
 // 応答に errors があっても、data があれば部分的な結果として返す。
 func (c *Client) Search(ctx context.Context, since time.Time) (SearchResult, error) {
+	// open な PR の一覧を firstPages の別名に相乗りさせないのは、search が non-null のフィールドで、
+	// 一覧の検索が失敗すると data 全体が null になり、タイムラインまで取れなくなるため。
+	// ISSUE_ADVANCED の無い GitHub Enterprise Server では、一覧の検索が毎回失敗する。
+	openPullRequestsCtx, cancelOpenPullRequests := context.WithCancel(ctx)
+	defer cancelOpenPullRequests()
+	openPullRequestsDone := make(chan openPullRequestsResult, 1)
+	go func() { openPullRequestsDone <- c.fetchOpenPullRequests(openPullRequestsCtx) }()
+
 	queries := searchQueries(since, c.includeTeamReviews)
 	variables := map[string]any{"first": searchPageSize}
 	for name, q := range queries {
@@ -230,7 +274,10 @@ func (c *Client) Search(ctx context.Context, since time.Time) (SearchResult, err
 	// map の順のまま使わないのは、条件をまたいで重複した PR / issue のどの検索結果を残すかが、ポーリングごとに変わるため
 	conns := pages.connections(slices.Sorted(maps.Keys(queries)))
 	partialErrors = append(partialErrors, c.fetchRemainingPages(ctx, conns, queries)...)
+	openPullRequests := <-openPullRequestsDone
+	partialErrors = append(partialErrors, openPullRequests.partialErrors...)
 	result := buildResult(pages.Viewer.Login, conns, partialErrors)
+	result.OpenPullRequests = openPullRequests.list
 	if numFailed := c.retimeCommitsByPush(ctx, result.Items); numFailed > 0 {
 		result.PartialErrors = append(result.PartialErrors, pushTimesUnavailableMessage(numFailed))
 	}
@@ -347,4 +394,34 @@ func searchQueries(since time.Time, includeTeamReviews bool) map[string]string {
 		"reviewRequested": "is:pr " + reviewRequested + " " + common,
 		"reviewedBy":      "is:pr reviewed-by:@me " + common,
 	}
+}
+
+// openPullRequestsResult は fetchOpenPullRequests の結果。
+type openPullRequestsResult struct {
+	list          *OpenPullRequests // 取得できなかったときは nil
+	partialErrors []string
+}
+
+// fetchOpenPullRequests は自分が関わる open な PR の一覧を取得する。
+// 取得できなければ一覧を nil にし、その旨を partialErrors に載せる。
+func (c *Client) fetchOpenPullRequests(ctx context.Context) openPullRequestsResult {
+	page, partialErrors, err := queryGraphQL[openPullRequestsPage](ctx, c.graphQL, openPullRequestsOperation, map[string]any{
+		"searchQuery": openPullRequestsQuery(c.includeTeamReviews),
+		"first":       MaxOpenPullRequests,
+	})
+	if err != nil {
+		return openPullRequestsResult{partialErrors: []string{"open pull requests unavailable: " + err.Error()}}
+	}
+	return openPullRequestsResult{list: buildOpenPullRequests(page.Search, page.Viewer.Login, c.includeTeamReviews), partialErrors: partialErrors}
+}
+
+// openPullRequestsQuery は、自分が関わる open な PR を探す検索クエリを返す。条件は searchQueries と同じ 4 つ。
+// searchQueries に入れないのは、そのキーの検索は fetchRemainingPages が type: ISSUE の nextPage で
+// 続きを取り、OR を含むこのクエリでは 0 件になるため。
+func openPullRequestsQuery(includeTeamReviews bool) string {
+	reviewRequested := "user-review-requested:@me"
+	if includeTeamReviews {
+		reviewRequested = "review-requested:@me"
+	}
+	return "is:pr is:open archived:false (author:@me OR assignee:@me OR " + reviewRequested + " OR reviewed-by:@me) sort:updated-desc"
 }

@@ -27,9 +27,12 @@ type graphQLRequest struct {
 
 // fakeAPI は GitHub の代わりに GraphQL と REST の要求に答える。
 // rest は GraphQL 以外の要求の、パスとクエリ文字列（/repos/o/r/activity?... など）を受け取る。
+// openPullRequests は open な PR の一覧の要求を受け取り、nil なら 0 件の一覧を返す。
+// graphQL に渡さないのは、タイムラインの応答を返す既存のテストが一覧の要求まで受けないようにするため。
 type fakeAPI struct {
-	graphQL func(req graphQLRequest) (status int, body string)
-	rest    func(requestURI string) (status int, body string)
+	graphQL          func(req graphQLRequest) (status int, body string)
+	openPullRequests func(req graphQLRequest) (status int, body string)
+	rest             func(requestURI string) (status int, body string)
 }
 
 func (f fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +44,14 @@ func (f fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		status, body = f.graphQL(req)
+		switch {
+		case req.Query != openPullRequestsOperation:
+			status, body = f.graphQL(req)
+		case f.openPullRequests != nil:
+			status, body = f.openPullRequests(req)
+		default:
+			status, body = http.StatusOK, `{"data": {"search": {"issueCount": 0, "nodes": []}}}`
+		}
 	} else {
 		status, body = f.rest(r.URL.RequestURI())
 	}
@@ -498,7 +508,7 @@ func TestSearchQuery_FetchesCrossReferencesOfPullRequestsAndIssues(t *testing.T)
 
 // go-gh は operationName を送らないため、送る文書の操作は 1 つでなければならない。
 func TestQueries_HaveOneOperationEach(t *testing.T) {
-	for name, query := range map[string]string{"firstPages": firstPagesQuery, "nextPage": nextPageQuery} {
+	for name, query := range map[string]string{"firstPages": firstPagesQuery, "nextPage": nextPageQuery, "openPullRequests": openPullRequestsOperation} {
 		if got := strings.Count("\n"+query, "\nquery "); got != 1 {
 			t.Errorf("%s query has %d operations, want 1", name, got)
 		}
@@ -552,6 +562,185 @@ func TestSearchQuery_FirstPagesSearchesEveryQueryName(t *testing.T) {
 	want := slices.Sorted(maps.Keys(searchQueries(time.Now(), false)))
 	if !slices.Equal(got, want) {
 		t.Errorf("firstPages searches %q, want the names of searchQueries %q", got, want)
+	}
+}
+
+func TestOpenPullRequestsQuery_ReviewRequestScope(t *testing.T) {
+	for _, tc := range []struct {
+		includeTeamReviews bool
+		want               string
+	}{
+		{false, "user-review-requested:@me"},
+		{true, " review-requested:@me"},
+	} {
+		q := openPullRequestsQuery(tc.includeTeamReviews)
+		if !strings.Contains(q, tc.want) {
+			t.Errorf("openPullRequestsQuery(%v) = %q, want it to contain %q", tc.includeTeamReviews, q, tc.want)
+		}
+		if tc.includeTeamReviews && strings.Contains(q, "user-review-requested") {
+			t.Errorf("openPullRequestsQuery(true) = %q, want no user-review-requested", q)
+		}
+		for _, part := range []string{"is:pr", "is:open", "sort:updated-desc"} {
+			if !strings.Contains(q, part) {
+				t.Errorf("openPullRequestsQuery(%v) = %q, want it to contain %q", tc.includeTeamReviews, q, part)
+			}
+		}
+		if strings.Contains(q, "updated:") {
+			t.Errorf("openPullRequestsQuery(%v) = %q, want no updated: filter", tc.includeTeamReviews, q)
+		}
+	}
+}
+
+func TestOpenPullRequestsOperation_UsesAdvancedSearch(t *testing.T) {
+	if want := "type: ISSUE_ADVANCED"; !strings.Contains(openPullRequestsOperation, want) {
+		t.Errorf("openPullRequests operation does not contain %q", want)
+	}
+	if strings.Contains(firstPagesQuery, "ISSUE_ADVANCED") {
+		t.Error("firstPages contains ISSUE_ADVANCED; an error there would drop the timeline too")
+	}
+}
+
+func TestClientSearch_SendsOpenPullRequestsSeparately(t *testing.T) {
+	var got graphQLRequest
+	client := newTestClient(t, fakeAPI{
+		graphQL: func(graphQLRequest) (int, string) { return http.StatusOK, sampleResponse },
+		openPullRequests: func(req graphQLRequest) (int, string) {
+			got = req
+			return http.StatusOK, `{"data": {"search": {"issueCount": 0, "nodes": []}}}`
+		},
+	})
+	if _, err := client.Search(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got.Query != openPullRequestsOperation {
+		t.Fatalf("open pull requests query = %.40q..., want the openPullRequests operation", got.Query)
+	}
+	if got.Variables["searchQuery"] != openPullRequestsQuery(false) {
+		t.Errorf("variable searchQuery = %v, want %q", got.Variables["searchQuery"], openPullRequestsQuery(false))
+	}
+	if got.Variables["first"] != float64(MaxOpenPullRequests) {
+		t.Errorf("variable first = %v, want %d", got.Variables["first"], MaxOpenPullRequests)
+	}
+}
+
+func TestClientSearch_OpenPullRequestsFailureKeepsTimeline(t *testing.T) {
+	client := newTestClient(t, fakeAPI{
+		graphQL: func(graphQLRequest) (int, string) { return http.StatusOK, sampleResponse },
+		openPullRequests: func(graphQLRequest) (int, string) {
+			return http.StatusOK, `{"data": null, "errors": [{"message": "Argument 'type' on Field 'search' has an invalid value (ISSUE_ADVANCED)."}]}`
+		},
+	})
+	got, err := client.Search(context.Background(), time.Now())
+	if err != nil {
+		t.Fatalf("Search() = %v, want the timeline despite the failed open pull requests search", err)
+	}
+	if len(got.Items) != 2 {
+		t.Errorf("len(Items) = %d, want 2 (the timeline)", len(got.Items))
+	}
+	if got.OpenPullRequests != nil {
+		t.Errorf("OpenPullRequests = %+v, want nil", got.OpenPullRequests)
+	}
+	const wantPrefix = "open pull requests unavailable: "
+	if !slices.ContainsFunc(got.PartialErrors, func(msg string) bool { return strings.HasPrefix(msg, wantPrefix) }) {
+		t.Errorf("PartialErrors = %q, want one starting with %q", got.PartialErrors, wantPrefix)
+	}
+}
+
+func TestClientSearch_DropsDuplicatePartialErrorsAcrossRequests(t *testing.T) {
+	client := newTestClient(t, fakeAPI{
+		graphQL: func(graphQLRequest) (int, string) { return http.StatusOK, partialResponse },
+		openPullRequests: func(graphQLRequest) (int, string) {
+			return http.StatusOK, `{"data": {"search": {"issueCount": 1, "nodes": [null]}},
+			  "errors": [{"message": "Resource protected by organization SAML enforcement."}]}`
+		},
+	})
+	got, err := client.Search(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Resource protected by organization SAML enforcement."}
+	if !slices.Equal(got.PartialErrors, want) {
+		t.Errorf("PartialErrors = %q, want %q", got.PartialErrors, want)
+	}
+}
+
+func TestClientSearch_ReadsOpenPullRequests(t *testing.T) {
+	client := newTestClient(t, fakeAPI{
+		graphQL: func(graphQLRequest) (int, string) { return http.StatusOK, `{"data": {"viewer": {"login": "me"}}}` },
+		openPullRequests: func(graphQLRequest) (int, string) {
+			return http.StatusOK, `{"data": {"viewer": {"login": "me"}, "search": {"issueCount": 60, "nodes": [
+			  {"__typename": "PullRequest", "number": 1, "title": "Older", "url": "https://github.com/o/r/pull/1",
+			   "state": "OPEN", "isDraft": true, "updatedAt": "2026-11-20T01:00:00Z", "repository": {"nameWithOwner": "o/r"},
+			   "viewerDidAuthor": false, "viewerLatestReviewRequest": null, "viewerLatestReview": null,
+			   "assignees": {"nodes": [{"login": "alice"}, {"login": "me"}]}},
+			  {"__typename": "PullRequest", "number": 2, "title": "Newer", "url": "https://github.com/o/r/pull/2",
+			   "state": "OPEN", "isDraft": false, "updatedAt": "2026-11-20T02:00:00Z", "repository": {"nameWithOwner": "o/r"},
+			   "viewerDidAuthor": true, "viewerLatestReviewRequest": null, "viewerLatestReview": null,
+			   "assignees": {"nodes": []}},
+			  {},
+			  null
+			]}}}`
+		},
+	})
+	got, err := client.Search(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Items) != 0 {
+		t.Errorf("len(Items) = %d, want 0 (open pull requests are not timeline items)", len(got.Items))
+	}
+	prs := got.OpenPullRequests
+	if prs == nil {
+		t.Fatal("OpenPullRequests = nil, want the list")
+	}
+	if prs.TotalCount != 60 {
+		t.Errorf("TotalCount = %d, want 60", prs.TotalCount)
+	}
+	if len(prs.Items) != 2 || prs.Items[0].Key() != "o/r#2" || prs.Items[1].Key() != "o/r#1" {
+		t.Fatalf("Items = %v, want o/r#2 then o/r#1 (newest first, empty and null nodes skipped)", prs.Items)
+	}
+	if first := prs.Items[1]; first.Kind != KindPullRequest || !first.IsDraft || first.Title != "Older" {
+		t.Errorf("Items[1] = %+v, want the draft pull request titled Older", first)
+	}
+	if got := []Involvement{prs.Items[0].Involvement, prs.Items[1].Involvement}; !slices.Equal(got, []Involvement{InvolvementAuthor, InvolvementAssigned}) {
+		t.Errorf("Involvement = %v, want [author assigned]", got)
+	}
+}
+
+// openPullRequestNode は、自分との関係を表す項目だけを与えた open な PR の応答のノードを作る。
+func openPullRequestNode(t *testing.T, relation string) rawItem {
+	t.Helper()
+	var raw rawItem
+	if err := json.Unmarshal([]byte(`{"__typename": "PullRequest", "number": 1, "repository": {"nameWithOwner": "o/r"}, `+relation+`}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestInvolvementOf_PicksTheFirstMatchInOrder(t *testing.T) {
+	const (
+		authored        = `"viewerDidAuthor": true`
+		requested       = `"viewerLatestReviewRequest": {"id": "RR_1"}`
+		reviewed        = `"viewerLatestReview": {"id": "PRR_1"}`
+		assignedToMe    = `"assignees": {"nodes": [{"login": "alice"}, {"login": "me"}]}`
+		assignedToOther = `"assignees": {"nodes": [{"login": "alice"}]}`
+	)
+	for _, tc := range []struct {
+		name               string
+		relation           string
+		includeTeamReviews bool
+		want               Involvement
+	}{
+		{"author over the rest", strings.Join([]string{authored, reviewed, assignedToMe}, ", "), false, InvolvementAuthor},
+		{"review requested over assigned and reviewed", strings.Join([]string{requested, reviewed, assignedToMe}, ", "), false, InvolvementReviewRequested},
+		{"assigned over reviewed", strings.Join([]string{reviewed, assignedToMe}, ", "), false, InvolvementAssigned},
+		{"assigned to others only", strings.Join([]string{reviewed, assignedToOther}, ", "), false, InvolvementReviewed},
+		{"none with team reviews", `"viewerDidAuthor": false`, true, InvolvementTeamReviewRequested},
+		{"none without team reviews", `"viewerDidAuthor": false`, false, InvolvementUnknown},
+	} {
+		if got := involvementOf(openPullRequestNode(t, tc.relation), "me", tc.includeTeamReviews); got != tc.want {
+			t.Errorf("%s: involvement = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

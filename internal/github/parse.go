@@ -53,6 +53,12 @@ func (p *firstPages) connections(names []string) []namedConnection {
 	return conns
 }
 
+// openPullRequestsPage は open_pull_requests.graphql の応答の data。
+type openPullRequestsPage struct {
+	Viewer struct{ Login string } `json:"viewer"`
+	Search *searchConnection      `json:"search"`
+}
+
 // nextPage は next_page.graphql の応答の data。
 type nextPage struct {
 	Search searchConnection `json:"search"`
@@ -98,6 +104,18 @@ type rawItem struct {
 	HeadRepository *struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"headRepository"` // PR のみ。fork が削除されると null
+
+	// 以下は open な PR の一覧でのみ取得する。一覧に載った理由を判断するために使う。
+	ViewerDidAuthor           bool      `json:"viewerDidAuthor"`
+	ViewerLatestReviewRequest *struct{} `json:"viewerLatestReviewRequest"` // 自分へのレビュー依頼が無ければ null
+	ViewerLatestReview        *struct{} `json:"viewerLatestReview"`        // 自分のレビューが無ければ null
+	Assignees                 struct {
+		Nodes []rawUser `json:"nodes"`
+	} `json:"assignees"`
+}
+
+type rawUser struct {
+	Login string `json:"login"`
 }
 
 // key は convertItem で作る Item の Key と同じ値を返す。
@@ -175,6 +193,42 @@ func buildResult(viewer string, conns []namedConnection, partialErrors []string)
 	}
 	slices.SortStableFunc(result.Items, func(a, b Item) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 	return result
+}
+
+// buildOpenPullRequests は open な PR の検索結果を一覧にする。検索結果が null なら nil を返す。
+// viewer は自分の login で、アサインされているかの判断に使う。
+func buildOpenPullRequests(conn *searchConnection, viewer string, includeTeamReviews bool) *OpenPullRequests {
+	if conn == nil {
+		return nil
+	}
+	prs := &OpenPullRequests{TotalCount: conn.IssueCount}
+	for _, raw := range conn.Nodes {
+		if item, ok := convertItem(raw); ok {
+			prs.Items = append(prs.Items, OpenPullRequest{Item: item, Involvement: involvementOf(raw, viewer, includeTeamReviews)})
+		}
+	}
+	// 検索の sort:updated-desc に任せず並べ直すのは、検索インデックス上の更新日時と
+	// 応答の updatedAt が食い違いうるため。食い違うと、行に出す時刻の並びが崩れる。
+	slices.SortStableFunc(prs.Items, func(a, b OpenPullRequest) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	return prs
+}
+
+// involvementOf は、open な PR が一覧に載った理由を、Involvement の定義の順で最初に当てはまるもので返す。
+func involvementOf(raw rawItem, viewer string, includeTeamReviews bool) Involvement {
+	isAssigned := slices.Contains(raw.Assignees.Nodes, rawUser{Login: viewer})
+	switch {
+	case raw.ViewerDidAuthor:
+		return InvolvementAuthor
+	case raw.ViewerLatestReviewRequest != nil:
+		return InvolvementReviewRequested
+	case isAssigned:
+		return InvolvementAssigned
+	case raw.ViewerLatestReview != nil:
+		return InvolvementReviewed
+	case includeTeamReviews:
+		return InvolvementTeamReviewRequested
+	}
+	return InvolvementUnknown
 }
 
 // convertItem は検索結果の 1 件を Item にする。PR / issue 以外
