@@ -9,7 +9,9 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/ToshihitoKon/gh-timeline/internal/github"
 	"github.com/ToshihitoKon/gh-timeline/internal/timeline"
@@ -96,15 +98,15 @@ func TestModel_FirstFetchWithNoUpdatesReplacesLoading(t *testing.T) {
 func TestModel_FetchWithoutUpdatesKeepsContent(t *testing.T) {
 	m := applyFetch(newReadyModel(fakeFetcher{}), newItem(1, 1))
 	// 描き直したかどうかを、viewport の内容が置き換わるかで確かめる
-	m.viewport.SetContent("not re-rendered")
+	m.timelineView.SetContent("not re-rendered")
 
 	m = applyFetch(m)
-	if got := m.viewport.View(); !strings.Contains(got, "not re-rendered") {
+	if got := m.timelineView.View(); !strings.Contains(got, "not re-rendered") {
 		t.Errorf("timeline re-rendered after a fetch with no updates:\n%s", got)
 	}
 
 	m = applyFetch(m, newItem(2, 1))
-	if got := m.viewport.View(); strings.Contains(got, "not re-rendered") {
+	if got := m.timelineView.View(); strings.Contains(got, "not re-rendered") {
 		t.Errorf("timeline not re-rendered after a fetch with updates:\n%s", got)
 	}
 }
@@ -112,21 +114,21 @@ func TestModel_FetchWithoutUpdatesKeepsContent(t *testing.T) {
 func TestModel_ScrollFollowsTopOrKeepsReadingPosition(t *testing.T) {
 	m := newReadyModelWithHeight(fakeFetcher{}, chromeLines+3)
 	m.batches = []timeline.Batch{batchAt(11, 40), batchAt(11, 45)}
-	m.refreshContent()
+	m.refreshTimeline()
 
 	// 先頭を見ている間は、追記されても先頭に留まる
 	m.batches = append(m.batches, batchAt(11, 50))
-	m.refreshContent()
-	if m.viewport.YOffset != 0 {
-		t.Errorf("YOffset = %d, want 0 while following the top", m.viewport.YOffset)
+	m.refreshTimeline()
+	if m.timelineView.YOffset != 0 {
+		t.Errorf("YOffset = %d, want 0 while following the top", m.timelineView.YOffset)
 	}
 
 	// 過去を読んでいる間は、同じ行が見え続けるようオフセットをずらす
-	m.viewport.SetYOffset(5)
-	before := m.viewport.View()
+	m.timelineView.SetYOffset(5)
+	before := m.timelineView.View()
 	m.batches = append(m.batches, batchAt(11, 55))
-	m.refreshContent()
-	if after := m.viewport.View(); after != before {
+	m.refreshTimeline()
+	if after := m.timelineView.View(); after != before {
 		t.Errorf("visible lines changed while reading older updates:\nbefore\n%s\nafter\n%s", before, after)
 	}
 }
@@ -244,7 +246,7 @@ func TestModel_LaterFetchIsUnreadUntilSpace(t *testing.T) {
 	if m.readBatchCount != 0 {
 		t.Fatalf("readBatchCount = %d, want 0 before space", m.readBatchCount)
 	}
-	if top := ansi.Strip(m.viewport.View()); !strings.HasPrefix(top, "▐ --- ") {
+	if top := ansi.Strip(m.timelineView.View()); !strings.HasPrefix(top, "▐ --- ") {
 		t.Errorf("top line not marked unread:\n%s", top)
 	}
 
@@ -253,7 +255,7 @@ func TestModel_LaterFetchIsUnreadUntilSpace(t *testing.T) {
 	if m.readBatchCount != 1 {
 		t.Errorf("readBatchCount = %d, want 1 after space", m.readBatchCount)
 	}
-	if top := ansi.Strip(m.viewport.View()); !strings.HasPrefix(top, "  --- ") {
+	if top := ansi.Strip(m.timelineView.View()); !strings.HasPrefix(top, "  --- ") {
 		t.Errorf("top line still marked unread after space:\n%s", top)
 	}
 }
@@ -261,13 +263,13 @@ func TestModel_LaterFetchIsUnreadUntilSpace(t *testing.T) {
 func TestModel_SpaceKeepsScrollPosition(t *testing.T) {
 	m := newReadyModelWithHeight(fakeFetcher{}, chromeLines+3)
 	m.batches = []timeline.Batch{batchAt(11, 40), batchAt(11, 45), batchAt(11, 50)}
-	m.refreshContent()
-	m.viewport.SetYOffset(2)
+	m.refreshTimeline()
+	m.timelineView.SetYOffset(2)
 
 	next, _ := m.Update(spaceKey)
 	m = next.(Model)
-	if m.viewport.YOffset != 2 {
-		t.Errorf("YOffset = %d, want 2 (space must not scroll)", m.viewport.YOffset)
+	if m.timelineView.YOffset != 2 {
+		t.Errorf("YOffset = %d, want 2 (space must not scroll)", m.timelineView.YOffset)
 	}
 }
 
@@ -316,8 +318,166 @@ func TestModel_FetchErrorShownInFooter(t *testing.T) {
 		t.Errorf("footer = %q, want single-line error", got)
 	}
 	// 80 桁の端末で切り詰めても、キー案内に押し出されずにエラーの本文が読める
-	if got := ansi.Strip(truncate(m.footer(), m.viewport.Width)); !strings.Contains(got, "error: gh api: exit status 1: HTTP 401") {
-		t.Errorf("footer at width %d = %q, want the error text to survive truncation", m.viewport.Width, got)
+	if got := ansi.Strip(truncate(m.footer(), m.timelineView.Width)); !strings.Contains(got, "error: gh api: exit status 1: HTTP 401") {
+		t.Errorf("footer at width %d = %q, want the error text to survive truncation", m.timelineView.Width, got)
+	}
+}
+
+var tKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")}
+
+// press は key を Model に流す。
+func press(m Model, key tea.KeyMsg) Model {
+	next, _ := m.Update(key)
+	return next.(Model)
+}
+
+// withOpenPullRequests は、open な PR の一覧に items が載った取得結果を返す。
+func withOpenPullRequests(items ...github.OpenPullRequest) github.SearchResult {
+	return github.SearchResult{Viewer: "me", OpenPullRequests: &github.OpenPullRequests{TotalCount: len(items), Items: items}}
+}
+
+func TestModel_TTogglesTabs(t *testing.T) {
+	m := applyResult(newReadyModel(fakeFetcher{}), withOpenPullRequests(openPR(9, "Listed", time.Now())))
+
+	m = press(m, tKey)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "o/r PR#9 Listed") {
+		t.Errorf("view after t does not list the open pull request:\n%s", view)
+	}
+	m = press(m, tKey)
+	if view := ansi.Strip(m.View()); strings.Contains(view, "PR#9") || !strings.Contains(view, "No updates since") {
+		t.Errorf("view after t twice is not the timeline:\n%s", view)
+	}
+}
+
+// viewLine は View の i 行目を、色を除いて返す。
+func viewLine(m Model, i int) string {
+	return ansi.Strip(strings.Split(m.View(), "\n")[i])
+}
+
+func TestModel_TabLineShowsTabsAndOpenPullRequestCount(t *testing.T) {
+	m := newReadyModel(fakeFetcher{})
+	if got, want := viewLine(m, 1), " timeline │ open PRs "; got != want {
+		t.Errorf("tab line before fetching = %q, want %q", got, want)
+	}
+	m = applyResult(m, github.SearchResult{Viewer: "me", OpenPullRequests: &github.OpenPullRequests{TotalCount: 54}})
+	if got, want := viewLine(m, 1), " timeline │ open PRs (54) "; got != want {
+		t.Errorf("tab line = %q, want %q", got, want)
+	}
+}
+
+func TestModel_TabLineReversesActiveTab(t *testing.T) {
+	// 色を出す設定でないと、反転表示を見分けられない
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	m := newReadyModel(fakeFetcher{})
+	tabLine := func(m Model) string { return strings.Split(m.View(), "\n")[1] }
+	if got, want := tabLine(m), activeTabStyle.Render(" timeline "); !strings.HasPrefix(got, want) {
+		t.Errorf("tab line = %q, want it to start with the reversed %q", got, want)
+	}
+	if got, want := tabLine(press(m, tKey)), activeTabStyle.Render(" open PRs "); !strings.HasSuffix(got, want) {
+		t.Errorf("tab line = %q, want it to end with the reversed %q", got, want)
+	}
+}
+
+func TestModel_TitleLineRightAlignsStatus(t *testing.T) {
+	m, _ := deliverFetch(newReadyModel(fakeFetcher{}), time.Date(2026, 11, 20, 11, 45, 0, 0, time.Local), github.SearchResult{Viewer: "me"}, nil)
+	got := viewLine(m, 0)
+	if !strings.HasPrefix(got, "gh-timeline — @me ") || !strings.HasSuffix(got, " every 5m0s") || !strings.Contains(got, "checked 11:45 · next ") {
+		t.Errorf("title line = %q, want the title on the left and the status on the right", got)
+	}
+	if w := ansi.StringWidth(got); w != 80 {
+		t.Errorf("title line width = %d, want 80 (the status right-aligned)", w)
+	}
+}
+
+func TestModel_NarrowTitleLineKeepsTitle(t *testing.T) {
+	m := applyResult(newReadyModel(fakeFetcher{}), github.SearchResult{Viewer: "me"})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 30, Height: 20})
+	got := viewLine(next.(Model), 0)
+	if !strings.HasPrefix(got, "gh-timeline — @me  checked") {
+		t.Errorf("title line = %q, want the title kept and the status after two spaces", got)
+	}
+	if w := ansi.StringWidth(got); w > 30 {
+		t.Errorf("title line width = %d, want <= 30", w)
+	}
+}
+
+func TestModel_FooterPerTab(t *testing.T) {
+	m := newReadyModel(fakeFetcher{})
+	if got, want := ansi.Strip(m.footer()), "↑/↓: scroll  g/G: top/bottom  space: mark read  t: switch  r: refresh  q: quit"; got != want {
+		t.Errorf("timeline footer = %q, want %q", got, want)
+	}
+	if w := ansi.StringWidth(m.footer()); w > 80 {
+		t.Errorf("timeline footer width = %d, want <= 80", w)
+	}
+	if got, want := ansi.Strip(press(m, tKey).footer()), "↑/↓: scroll  g/G: top/bottom  t: switch  r: refresh  q: quit"; got != want {
+		t.Errorf("open PRs footer = %q, want %q", got, want)
+	}
+}
+
+func TestModel_OpenPullRequestsLoadingBeforeFirstFetch(t *testing.T) {
+	m := press(newReadyModel(fakeFetcher{}), tKey)
+	if view := m.View(); !strings.Contains(view, "Loading...") {
+		t.Errorf("open PRs tab before the first fetch does not show Loading...:\n%s", view)
+	}
+}
+
+func TestModel_FetchErrorKeepsOpenPullRequests(t *testing.T) {
+	m := applyResult(newReadyModel(fakeFetcher{}), withOpenPullRequests(openPR(9, "Listed", time.Now())))
+	m = press(failFetch(m), tKey)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "o/r PR#9 Listed") {
+		t.Errorf("open pull requests lost after a failed fetch:\n%s", view)
+	}
+}
+
+func TestModel_NilOpenPullRequestsKeepsPrevious(t *testing.T) {
+	m := applyResult(newReadyModel(fakeFetcher{}), github.SearchResult{Viewer: "me"})
+	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "Open pull requests unavailable.") {
+		t.Errorf("open PRs tab without a list does not say unavailable:\n%s", view)
+	}
+
+	m = applyResult(m, withOpenPullRequests(openPR(9, "Listed", time.Now())))
+	m = applyResult(m, github.SearchResult{Viewer: "me"})
+	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "o/r PR#9 Listed") {
+		t.Errorf("open pull requests lost when the search returned null:\n%s", view)
+	}
+}
+
+func TestModel_TabsKeepScrollPosition(t *testing.T) {
+	m := newReadyModelWithHeight(fakeFetcher{}, chromeLines+3)
+	m.batches = []timeline.Batch{batchAt(11, 40), batchAt(11, 45), batchAt(11, 50)}
+	m.refreshTimeline()
+	m.timelineView.SetYOffset(2)
+
+	m = press(press(m, tKey), tKey)
+	if m.timelineView.YOffset != 2 {
+		t.Errorf("YOffset = %d, want 2 after switching tabs back and forth", m.timelineView.YOffset)
+	}
+}
+
+func TestModel_TimelineKeepsReadingPositionWhileOnOtherTab(t *testing.T) {
+	m := applyFetch(newReadyModelWithHeight(fakeFetcher{}, chromeLines+3))
+	m.batches = []timeline.Batch{batchAt(11, 40), batchAt(11, 45)}
+	m.readBatchCount = len(m.batches)
+	m.refreshTimeline()
+	m.timelineView.SetYOffset(5)
+	before := m.timelineView.View()
+
+	m = press(m, tKey)
+	m = applyFetch(m, newItem(1, 1))
+	m = press(m, tKey)
+	if after := m.timelineView.View(); after != before {
+		t.Errorf("visible lines changed while on the open PRs tab:\nbefore\n%s\nafter\n%s", before, after)
+	}
+}
+
+func TestModel_SpaceIgnoredOnOpenPullRequestsTab(t *testing.T) {
+	m := applyFetch(applyFetch(newReadyModel(fakeFetcher{})), newItem(1, 1))
+	m = press(press(m, tKey), spaceKey)
+	if m.readBatchCount != 0 {
+		t.Errorf("readBatchCount = %d, want 0 (space on the open PRs tab must not mark the timeline read)", m.readBatchCount)
 	}
 }
 

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -573,6 +574,176 @@ func TestBatchRenderCache_MatchesUncachedRenderWhenReadStateOrOptionsChange(t *t
 		got := c.render(batches, s.readCount, s.opts)
 		if want := RenderBatches(batches, s.readCount, s.opts); got != want {
 			t.Errorf("%s: cached render =\n%s\nwant\n%s", s.name, got, want)
+		}
+	}
+}
+
+// openPR は o/r の、自分が作った open な PR を作る。
+func openPR(number int, title string, updatedAt time.Time) github.OpenPullRequest {
+	return github.OpenPullRequest{
+		Item: github.Item{
+			Kind: github.KindPullRequest, Repo: "o/r", Number: number, Title: title,
+			URL: fmt.Sprintf("https://github.com/o/r/pull/%d", number), State: "OPEN", UpdatedAt: updatedAt,
+		},
+		Involvement: github.InvolvementAuthor,
+	}
+}
+
+// involvedPR は openPR の、一覧に載った理由を involvement に変えたもの。
+func involvedPR(number int, updatedAt time.Time, involvement github.Involvement) github.OpenPullRequest {
+	pr := openPR(number, fmt.Sprintf("PR %d", number), updatedAt)
+	pr.Involvement = involvement
+	return pr
+}
+
+func TestRenderOpenPullRequests_AlignsTimeAndReasonColumns(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 4, Items: []github.OpenPullRequest{
+		involvedPR(4, timeAt(14, 3), github.InvolvementAuthor),
+		involvedPR(3, timeAt(-1, 59), github.InvolvementReviewRequested), // 同じ月の前日 23:59
+		involvedPR(2, time.Date(2026, 10, 2, 9, 0, 0, 0, jst), github.InvolvementAssigned),
+		involvedPR(1, time.Date(2025, 12, 30, 9, 0, 0, 0, jst), github.InvolvementReviewed),
+	}}
+	got := ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{Viewer: "me"}))
+	want := strings.Join([]string{
+		"4 open pull requests",
+		"        14:03  yours      o/r PR#4 PR 4",
+		"  11/19 23:59  requested  o/r PR#3 PR 3",
+		"        10/02  assigned   o/r PR#2 PR 2",
+		"   2025/12/30  reviewed   o/r PR#1 PR 1",
+	}, "\n")
+	if got != want {
+		t.Errorf("RenderOpenPullRequests =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRenderOpenPullRequests_LabelsTeamAndUnknownReasons(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 2, Items: []github.OpenPullRequest{
+		involvedPR(2, timeAt(14, 0), github.InvolvementTeamReviewRequested),
+		involvedPR(1, timeAt(14, 0), github.InvolvementUnknown),
+	}}
+	lines := strings.Split(ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{})), "\n")
+	for i, want := range map[int]string{1: "  team       ", 2: "  involved   "} {
+		if !strings.Contains(lines[i], want) {
+			t.Errorf("line %q does not contain %q", lines[i], want)
+		}
+	}
+}
+
+func TestRenderOpenPullRequests_HighlightsReviewRequested(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	prs := github.OpenPullRequests{TotalCount: 2, Items: []github.OpenPullRequest{
+		involvedPR(2, timeAt(14, 0), github.InvolvementReviewRequested),
+		involvedPR(1, timeAt(14, 0), github.InvolvementReviewed),
+	}}
+	lines := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}), "\n")
+	if want := actionStyle.Render("requested"); !strings.Contains(lines[1], want) {
+		t.Errorf("line %q does not color requested like an action %q", lines[1], want)
+	}
+	if want := faintStyle.Render("reviewed "); !strings.Contains(lines[2], want) {
+		t.Errorf("line %q does not dim reviewed %q", lines[2], want)
+	}
+}
+
+func TestRenderOpenPullRequests_SingularHeading(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))}}
+	got := ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}))
+	if first, _, _ := strings.Cut(got, "\n"); first != "1 open pull request" {
+		t.Errorf("first line = %q, want %q", first, "1 open pull request")
+	}
+}
+
+func TestRenderOpenPullRequests_Empty(t *testing.T) {
+	got := ansi.Strip(RenderOpenPullRequests(github.OpenPullRequests{}, timeAt(14, 5), RenderOptions{}))
+	if got != "No open pull requests." {
+		t.Errorf("RenderOpenPullRequests = %q, want %q", got, "No open pull requests.")
+	}
+}
+
+func TestRenderOpenPullRequests_ShowsMoreWhenTruncated(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 54}
+	for i := range github.MaxOpenPullRequests {
+		prs.Items = append(prs.Items, openPR(i+1, "PR", timeAt(14, 0)))
+	}
+	lines := strings.Split(ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{})), "\n")
+	if first := lines[0]; first != "54 open pull requests" {
+		t.Errorf("first line = %q, want %q", first, "54 open pull requests")
+	}
+	if last := lines[len(lines)-1]; last != "  and 4 more" {
+		t.Errorf("last line = %q, want %q", last, "  and 4 more")
+	}
+}
+
+func TestRenderOpenPullRequests_ShowURL(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))}}
+	got := ansi.Strip(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{ShowURL: true}))
+	want := strings.Join([]string{
+		"1 open pull request",
+		"        14:00  yours      o/r PR#1 Only",
+		"                          https://github.com/o/r/pull/1", // 見出しの書き出しにそろえる
+	}, "\n")
+	if got != want {
+		t.Errorf("RenderOpenPullRequests =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRenderOpenPullRequests_HyperlinksOnlyInTUI(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Only", timeAt(14, 0))}}
+	url := prs.Items[0].URL
+
+	lines := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{IsTUI: true}), "\n")
+	before, inside, after, ok := splitHyperlink(lines[1], url)
+	if !ok || ansi.Strip(before) != "        14:00  yours      " || ansi.Strip(inside) != "o/r PR#1" || ansi.Strip(after) != " Only" {
+		t.Errorf("line %q: want only %q linked to %s", lines[1], "o/r PR#1", url)
+	}
+	if got := RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}); strings.Contains(got, "\x1b]8;") {
+		t.Errorf("RenderOpenPullRequests has a hyperlink without IsTUI:\n%q", got)
+	}
+}
+
+func TestRenderOpenPullRequests_TitleIsNotFaint(t *testing.T) {
+	// 色を出す設定でないと、薄く描いたかどうかを見分けられない
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{openPR(1, "Mine", timeAt(14, 0))}}
+	line := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{Viewer: "me"}), "\n")[1]
+	if want := textStyle.Render("Mine"); !strings.HasSuffix(line, want) {
+		t.Errorf("line %q does not end with the title in the title color %q", line, want)
+	}
+}
+
+func TestRenderOpenPullRequests_DraftHeaderIsGray(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	draft := openPR(1, "Draft", timeAt(14, 0))
+	draft.IsDraft = true
+	prs := github.OpenPullRequests{TotalCount: 1, Items: []github.OpenPullRequest{draft}}
+	line := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{}), "\n")[1]
+	if want := draftStyle.Render("Draft"); !strings.HasSuffix(line, want) {
+		t.Errorf("line %q does not end with the draft title in gray %q", line, want)
+	}
+	if want := draftStyle.Render("o/r"); !strings.Contains(line, want) {
+		t.Errorf("line %q does not have the draft repository in gray %q", line, want)
+	}
+
+	// リンクにしたときも、下線を引いたまま灰色にする
+	linked := strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{IsTUI: true}), "\n")[1]
+	if want := draftStyle.Underline(true).Render("o/r"); !strings.Contains(linked, want) {
+		t.Errorf("line %q does not have the linked draft repository in gray %q", linked, want)
+	}
+}
+
+func TestRenderOpenPullRequests_TruncatesToWidth(t *testing.T) {
+	prs := github.OpenPullRequests{TotalCount: 60, Items: []github.OpenPullRequest{openPR(1, "A rather long title", timeAt(14, 0))}}
+	for _, line := range strings.Split(RenderOpenPullRequests(prs, timeAt(14, 5), RenderOptions{Width: 20, ShowURL: true}), "\n") {
+		if w := ansi.StringWidth(line); w > 20 {
+			t.Errorf("line %q width = %d, want <= 20", ansi.Strip(line), w)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ToshihitoKon/gh-timeline/internal/github"
 	"github.com/ToshihitoKon/gh-timeline/internal/timeline"
@@ -18,8 +19,16 @@ import (
 // spinnerFrameInterval はスピナーの 1 フレームあたりの時間（cc-dashboard と同じ 3fps）。
 const spinnerFrameInterval = time.Second / 3
 
-// chromeLines は viewport 以外に使う行数（タイトル・状態行・フッタ）。
+// chromeLines は viewport 以外に使う行数（タイトルと状態の行・タブの行・フッタ）。
 const chromeLines = 3
+
+// tab は表示中のタブ。
+type tab int
+
+const (
+	tabTimeline tab = iota
+	tabOpenPullRequests
+)
 
 type pollTickMsg struct{ seq int }
 
@@ -53,14 +62,25 @@ type Model struct {
 
 	renderCache batchRenderCache
 
+	// openPullRequests は直近に取得できた open な PR の一覧で、一度も取得できていなければ nil。
+	// 取得に失敗した回や、一覧の検索だけが null で返った回は前回のものを残す。
+	openPullRequests *github.OpenPullRequests
+	// openPullRequestsCheckedAt は openPullRequests を取得したポーリングの開始時刻。行の時刻に日付を付けるかの判定に使う。
+	openPullRequestsCheckedAt time.Time
+
+	activeTab tab
+
 	// pollSeq は予約中のポーリングを識別する番号。予約し直すと、それ以前に予約した tick を無効にする。
 	// r キーで取得するときに番号を進めないのは、取得中に届いた tick は isFetching で、
 	// 取得後に届いた tick は取得後の予約し直しで捨てられるため。
 	pollSeq int
 
-	viewport viewport.Model
-	spinner  spinner.Model
-	ready    bool // 最初の WindowSizeMsg を受け取るまで viewport は使えない
+	// viewport をタブごとに持つ。1 つの viewport でタブごとのスクロール位置だけを覚えないのは、
+	// 一覧を表示している間にタイムラインの先頭へ Batch が足されると、覚えた位置がずれるため。
+	timelineView         viewport.Model
+	openPullRequestsView viewport.Model
+	spinner              spinner.Model
+	ready                bool // 最初の WindowSizeMsg を受け取るまで viewport は使えない
 }
 
 // NewModel は Model を作る。showURL が true なら PR / issue の見出し行の次に URL の行を出す。
@@ -103,13 +123,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		height := max(msg.Height-chromeLines, 1)
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width, height)
+			m.timelineView = viewport.New(msg.Width, height)
+			m.openPullRequestsView = viewport.New(msg.Width, height)
 			m.ready = true
 		} else {
-			m.viewport.Width = msg.Width
-			m.viewport.Height = height
+			for _, v := range []*viewport.Model{&m.timelineView, &m.openPullRequestsView} {
+				v.Width = msg.Width
+				v.Height = height
+			}
 		}
-		m.refreshContent()
+		m.refreshTimeline()
+		m.refreshOpenPullRequests()
 		return m, nil
 
 	case tea.KeyMsg:
@@ -122,21 +146,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			cmd := m.startFetch(time.Now())
 			return m, cmd
+		case "t":
+			if m.activeTab == tabTimeline {
+				m.activeTab = tabOpenPullRequests
+			} else {
+				m.activeTab = tabTimeline
+			}
+			return m, nil
 		case " ":
 			// viewport の既定ではスペースが 1 画面下へのスクロールに割り当たっているため、
-			// viewport に渡さずここで止める。
-			m.readBatchCount = len(m.batches)
-			m.refreshContent()
+			// 一覧のタブでも viewport に渡さずここで止める。
+			if m.activeTab == tabTimeline {
+				m.readBatchCount = len(m.batches)
+				m.refreshTimeline()
+			}
 			return m, nil
 		case "G", "end":
-			m.viewport.GotoBottom()
+			m.activeView().GotoBottom()
 			return m, nil
 		case "g", "home":
-			m.viewport.GotoTop()
+			m.activeView().GotoTop()
 			return m, nil
 		}
+		v := m.activeView()
 		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
+		*v, cmd = v.Update(msg)
 		return m, cmd
 
 	case pollTickMsg:
@@ -168,8 +202,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// 初回の取得では更新が無くても「Loading...」を「No updates since ...」に
 			// 置き換える必要があるため描き直す。
 			if isFirstFetch || hasUpdates {
-				m.refreshContent()
+				m.refreshTimeline()
 			}
+			if prs := msg.result.OpenPullRequests; prs != nil {
+				m.openPullRequests = prs
+				m.openPullRequestsCheckedAt = msg.poll.StartedAt
+			}
+			// 一覧を取れなかった回も描き直すのは、初回の「Loading...」を取得できなかった旨に置き換えるため
+			m.refreshOpenPullRequests()
 		}
 		cmd := m.scheduleNextPoll(time.Now())
 		return m, cmd
@@ -185,25 +225,57 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// refreshContent は viewport の内容を作り直す。先頭を表示していた場合は
+// activeView は表示中のタブの viewport を返す。
+func (m *Model) activeView() *viewport.Model {
+	if m.activeTab == tabOpenPullRequests {
+		return &m.openPullRequestsView
+	}
+	return &m.timelineView
+}
+
+// refreshTimeline はタイムラインの viewport の内容を作り直す。先頭を表示していた場合は
 // 追記後も先頭に追従させる。過去の分を読んでいる最中は、先頭に足された行数だけ
 // オフセットをずらし、読んでいた行が画面上で動かないようにする。
 //
 // 行数の差をそのまま先頭への追加分とみなせるのは、追記が先頭にしか起きず、
 // 端末幅の変更では行を折り返さず切り詰めるため行数が変わらないから。
-func (m *Model) refreshContent() {
+func (m *Model) refreshTimeline() {
 	if !m.ready {
 		return
 	}
-	wasAtTop := m.viewport.AtTop()
-	prevLines := m.viewport.TotalLineCount()
-	prevOffset := m.viewport.YOffset
-	m.viewport.SetContent(m.renderTimeline())
+	wasAtTop := m.timelineView.AtTop()
+	prevLines := m.timelineView.TotalLineCount()
+	prevOffset := m.timelineView.YOffset
+	m.timelineView.SetContent(m.renderTimeline())
 	if wasAtTop {
-		m.viewport.GotoTop()
+		m.timelineView.GotoTop()
 		return
 	}
-	m.viewport.SetYOffset(prevOffset + m.viewport.TotalLineCount() - prevLines)
+	m.timelineView.SetYOffset(prevOffset + m.timelineView.TotalLineCount() - prevLines)
+}
+
+// refreshOpenPullRequests は一覧の viewport の内容を作り直す。一覧は取得のたびに丸ごと入れ替わり、
+// タイムラインのように読んでいた行を追えないため、スクロール位置はそのまま残す。
+func (m *Model) refreshOpenPullRequests() {
+	if !m.ready {
+		return
+	}
+	m.openPullRequestsView.SetContent(m.renderOpenPullRequests())
+}
+
+func (m *Model) renderOpenPullRequests() string {
+	switch {
+	case m.openPullRequests != nil:
+		return RenderOpenPullRequests(*m.openPullRequests, m.openPullRequestsCheckedAt, RenderOptions{
+			Viewer:  m.viewer,
+			Width:   m.openPullRequestsView.Width,
+			ShowURL: m.showURL,
+			IsTUI:   true,
+		})
+	case m.lastCheckedAt.IsZero():
+		return faintStyle.Render("Loading...")
+	}
+	return faintStyle.Render("Open pull requests unavailable.")
 }
 
 func (m *Model) renderTimeline() string {
@@ -216,7 +288,7 @@ func (m *Model) renderTimeline() string {
 	}
 	return m.renderCache.render(m.batches, m.readBatchCount, RenderOptions{
 		Viewer:  m.viewer,
-		Width:   m.viewport.Width,
+		Width:   m.timelineView.Width,
 		ShowURL: m.showURL,
 		IsTUI:   true,
 	})
@@ -232,8 +304,47 @@ func (m Model) View() string {
 	}
 	title := lipgloss.NewStyle().Bold(true).Render("gh-timeline — " + viewer)
 	// 折り返しで viewport の高さの計算がずれないよう、viewport 以外の行も端末幅で切り詰める。
-	width := m.viewport.Width
-	return truncate(title, width) + "\n" + truncate(m.statusLine(), width) + "\n" + m.viewport.View() + "\n" + truncate(m.footer(), width)
+	width := m.timelineView.Width
+	return titleLine(title, m.statusLine(), width) + "\n" + truncate(m.tabLine(), width) + "\n" + m.activeView().View() + "\n" + truncate(m.footer(), width)
+}
+
+// titleStatusMinGap は、端末が狭く右寄せできないときに、タイトルと状態の間に空ける桁数。
+// 1 桁ではタイトルの末尾のログイン名と状態がつながって読めるため 2 桁にする。
+const titleStatusMinGap = 2
+
+// titleLine はタイトルを左に、状態を右端に寄せた 1 行を返す。幅が足りなければタイトルを残し、状態の側を切り詰める。
+func titleLine(title, status string, width int) string {
+	if status == "" {
+		return truncate(title, width)
+	}
+	gap := max(width-ansi.StringWidth(title)-ansi.StringWidth(status), titleStatusMinGap)
+	return truncate(title+strings.Repeat(" ", gap)+status, width)
+}
+
+// activeTabStyle は表示中のタブ名の描き方。[ ] で囲むなど文字で示さないのは、タブの並びだと読み取れなかったため。
+var activeTabStyle = lipgloss.NewStyle().Reverse(true)
+
+// tabLine はタブ名を並べ、表示中のタブを反転表示にし、もう片方を薄くする。
+// 一覧のタブ名には、切り替える前に抱えている PR の数が分かるよう、取得できていれば件数を付ける。
+func (m Model) tabLine() string {
+	openPullRequestsName := "open PRs"
+	if m.openPullRequests != nil {
+		openPullRequestsName = fmt.Sprintf("open PRs (%d)", m.openPullRequests.TotalCount)
+	}
+	tabs := []struct {
+		tab  tab
+		name string
+	}{{tabTimeline, "timeline"}, {tabOpenPullRequests, openPullRequestsName}}
+	parts := make([]string, len(tabs))
+	for i, t := range tabs {
+		label := " " + t.name + " "
+		if t.tab == m.activeTab {
+			parts[i] = activeTabStyle.Render(label)
+		} else {
+			parts[i] = faintStyle.Render(label)
+		}
+	}
+	return strings.Join(parts, faintStyle.Render("│"))
 }
 
 func (m Model) statusLine() string {
@@ -253,7 +364,12 @@ func (m Model) statusLine() string {
 }
 
 func (m Model) footer() string {
-	keys := faintStyle.Render("↑/↓: scroll   g/G: top/bottom   space: mark read   r: refresh   q: quit")
+	// 区切りを空白 2 つにしているのは、3 つでは t: switch を足したタイムラインのタブで 83 桁になり、
+	// 80 桁の端末で末尾の q: quit が切れるため。
+	keys := faintStyle.Render("↑/↓: scroll  g/G: top/bottom  space: mark read  t: switch  r: refresh  q: quit")
+	if m.activeTab == tabOpenPullRequests {
+		keys = faintStyle.Render("↑/↓: scroll  g/G: top/bottom  t: switch  r: refresh  q: quit")
+	}
 	// エラーと警告はキー案内より前に出す。後ろに付けると、80 桁の端末ではキー案内だけで
 	// 幅をほぼ使い切り、切り詰めで本文が消えてしまうため。
 	switch {
