@@ -75,7 +75,7 @@ Press `t` in the TUI to switch to a list of the open pull requests you are invol
 ```text
 gh-timeline — @you                       checked 14:05 · next 14:10 · every 5m0s
  timeline │ open PRs (54)
-54 open pull requests
+54 open pull requests · as of 14:05
         14:03  yours      owner/repo PR#130 Fix typo
   12/04 17:35  requested  owner/repo PR#98 New parser
         11/16  reviewed   owner/repo PR#77 Add index
@@ -85,21 +85,26 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
 ↑/↓: scroll  g/G: top/bottom  t: switch  r: refresh  q: quit
 ```
 
+- `as of 14:05`: when the list was fetched. The date is added if it was on another day
 - `14:03`: when the pull request was last updated. The older it is, the less precise: the time for today, the date and time for earlier this month, the date for earlier this year, and the year and date before that
 - `yours`: why it is listed
   - `yours`: you opened it
-  - `requested`: your review is requested. Shown in the same color as timeline actions
+  - `requested`: your review is requested from you personally. Shown in the same color as timeline actions
   - `assigned`: it is assigned to you
-  - `reviewed`: you have reviewed it
-  - `team`: with `-team-reviews`, none of the above, so its review is requested from one of your teams
+  - `reviewed`: you have submitted a review. Pending reviews do not count
+  - `team`: with `-team-reviews`, none of the above, and its review is requested from a team
   - `involved`: GitHub found it, but none of the above could be told from the response
   - If more than one applies, the first in this order is shown.
 - `owner/repo PR#130 Fix typo`: the same heading as in the timeline. For drafts, the whole heading is gray
 - `and 4 more`: shown when there are more than 50
 
-The second line lists the tabs, with the one shown highlighted and the number of open pull requests next to `open PRs`. Press `t` again to go back to the timeline. `-dump` does not print this list.
+The second line lists the tabs, with the one shown highlighted and the number of open pull requests next to `open PRs`. Press `t` again to go back to the timeline.
 
-If GitHub cannot return the list, for example on a GitHub Enterprise Server version without the advanced issue search, the footer says `open pull requests unavailable` and the timeline keeps working.
+The list is fetched with each poll, separately from the timeline, so a slow or failed list does not hold up the timeline. `-dump` does not fetch it.
+
+- If a fetch of the list fails, the previous list stays with `could not update:` and the reason under the first line.
+- If some pull requests cannot be read, for example when your token is not authorized for an organization that enforces SAML SSO, the first line is followed by how many and why. They are not counted in `and N more`.
+- If GitHub cannot search the list at all, for example on a GitHub Enterprise Server version without the advanced issue search, the tab says so and gh-timeline stops asking for it until restarted. The timeline keeps working.
 
 ## Install
 
@@ -161,7 +166,7 @@ gh timeline -dump
 
 While you are at the top, new blocks keep the view at the top. While you are reading older blocks, the view stays where you are.
 
-If a poll fails or does not finish within a minute, the error appears in the footer and the next successful poll also picks up what the failed one missed. The list of open pull requests stays as it was until a poll gets it again.
+If a poll fails or does not finish within a minute, the error appears in the footer and the next successful poll also picks up what the failed one missed.
 
 If GitHub returns only part of the results, for example when your token is not authorized for an organization that enforces SAML SSO, a warning appears in the footer and the rest is shown. Later polls may not pick up what was missing. `-dump` prints the same warning to stderr.
 
