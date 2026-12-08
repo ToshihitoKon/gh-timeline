@@ -1,0 +1,26 @@
+query openPullRequests($searchQuery: String!, $first: Int!) {
+  viewer { login }
+  # type を ISSUE にしないのは、ISSUE では OR を含むクエリがエラーにならず 0 件で返るため。
+  search(query: $searchQuery, type: ISSUE_ADVANCED, first: $first) {
+    issueCount
+    nodes {
+      __typename
+      ... on PullRequest {
+        number
+        title
+        url
+        state
+        isDraft
+        updatedAt
+        repository { nameWithOwner }
+        viewerDidAuthor
+        viewerLatestReviewRequest { requestedReviewer { __typename } }
+        viewerLatestReview { state }
+        # first: 10 は、1 つの PR にアサインされる人がふつう数人に収まるため。超えた分に自分がいると assigned と出ない。
+        assignees(first: 10) { nodes { login } }
+        # first: 10 は、1 つの PR にレビューを依頼する人とチームがふつう数件に収まるため。超えた分にだけチームがいると team と出ない。
+        reviewRequests(first: 10) { nodes { requestedReviewer { __typename } } }
+      }
+    }
+  }
+}

@@ -215,10 +215,14 @@ func batchLines(b timeline.Batch, prevCheckedAt time.Time, opts RenderOptions) [
 		if opts.IsTUI {
 			linkURL = e.Item.URL
 		}
-		lines = append(lines, newBatchLine(lineItemHeader, renderItemHeader(e.Item, events, opts.Viewer, linkURL)))
+		tone := headerNormal
+		isOnlyViewer := !slices.ContainsFunc(events, func(ev displayEvent) bool { return ev.Actor != opts.Viewer })
+		if isOnlyViewer {
+			tone = headerFaint
+		}
+		lines = append(lines, newBatchLine(lineItemHeader, renderItemHeader(e.Item, tone, linkURL)))
 		if url := e.Item.URL; opts.ShowURL && url != "" {
-			urlText := faintStyle.Underline(linkURL != "").Render(url)
-			lines = append(lines, newBatchLine(lineURL, eventIndent+hyperlink(urlText, linkURL)))
+			lines = append(lines, newBatchLine(lineURL, eventIndent+renderURL(url, linkURL)))
 		}
 		for _, ev := range events {
 			lines = append(lines, newBatchLine(lineEvent, renderEventLine(ev, e.Item.Repo, b.CheckedAt, opts)))
@@ -229,6 +233,11 @@ func batchLines(b timeline.Batch, prevCheckedAt time.Time, opts RenderOptions) [
 
 func newBatchLine(kind lineKind, text string) batchLine {
 	return batchLine{kind: kind, text: text, width: ansi.StringWidth(text)}
+}
+
+// renderURL は URL の行の本文を薄く描画する。linkURL が空でなければ linkURL へのリンクにして下線を引く。
+func renderURL(url, linkURL string) string {
+	return hyperlink(faintStyle.Underline(linkURL != "").Render(url), linkURL)
 }
 
 // hyperlink は text を url への OSC 8 のリンクで囲む。url が空なら text をそのまま返す。
@@ -269,16 +278,28 @@ func entryEvents(e timeline.Entry) []displayEvent {
 // eventIndent はイベント行の字下げ。見出し行と見分けるため。
 const eventIndent = "  "
 
+// headerTone は見出し行の色合い。
+type headerTone int
+
+const (
+	headerNormal headerTone = iota
+	headerFaint             // 色を付けずに全体を薄くする。自分の操作だけの PR / issue に使う
+	headerDraft             // リポジトリ名とタイトルも番号と同じ灰色にする。open な PR の一覧の draft に使う
+)
+
 // renderItemHeader は "owner/repo PR#123 Fix typo" の見出し行を描画する。
 // PR#123 / IS#45 の部分は PR / issue の状態（open / draft / merged / closed）の色で塗る。
 // linkURL が空でなければ "owner/repo PR#123" の部分を linkURL へのリンクにして下線を引く。
 // タイトルまで含めると、すべての見出しに長い下線が付いて画面がうるさくなるため、タイトルは含めない。
-// events は item の表示するイベントで、自分の操作だけなら見出しも薄くする。
-func renderItemHeader(item github.Item, events []displayEvent, viewer, linkURL string) string {
+// tone で見出し全体の色合いを変える。
+func renderItemHeader(item github.Item, tone headerTone, linkURL string) string {
 	repoSt, numberSt, gapSt, titleSt := repoStyle, itemStateStyle(item).Bold(true), lipgloss.NewStyle(), textStyle
-	isOnlyViewer := !slices.ContainsFunc(events, func(ev displayEvent) bool { return ev.Actor != viewer })
-	if isOnlyViewer {
+	switch tone {
+	case headerFaint:
 		repoSt, numberSt, gapSt, titleSt = faintStyle, faintStyle, faintStyle, faintStyle
+	case headerDraft:
+		// 番号の太字は残し、行の中で番号の位置を見つけやすくする
+		repoSt, titleSt = draftStyle, draftStyle
 	}
 	isLinked := linkURL != ""
 	ref := repoSt.Underline(isLinked).Render(item.Repo) +
@@ -488,6 +509,8 @@ func pushedLabel(count int) string {
 const (
 	clockLayout     = "15:04"
 	dateClockLayout = "01/02 15:04"
+	dateLayout      = "01/02"
+	yearDateLayout  = "2006/01/02"
 )
 
 // formatTimeOnDayOf は t を ref のタイムゾーンで書く。ref と同じ日なら時刻だけ、
@@ -505,4 +528,115 @@ func formatTimeOnDayOf(t, ref time.Time) string {
 // NoUpdatesText は、検索範囲の始点 since から更新が無かったときの案内。
 func NoUpdatesText(since time.Time) string {
 	return fmt.Sprintf("No updates since %s.", since.Format(dateClockLayout))
+}
+
+// involvementLabels は、open な PR が一覧に載った理由の表示名。
+var involvementLabels = map[github.Involvement]string{
+	github.InvolvementAuthor:              "yours",
+	github.InvolvementReviewRequested:     "requested",
+	github.InvolvementAssigned:            "assigned",
+	github.InvolvementReviewed:            "reviewed",
+	github.InvolvementTeamReviewRequested: "team",
+	github.InvolvementUnknown:             "involved",
+}
+
+// involvementLabelWidth は理由の列の幅で、表示名の最長に合わせる。
+var involvementLabelWidth = func() int {
+	width := 0
+	for _, label := range involvementLabels {
+		width = max(width, ansi.StringWidth(label))
+	}
+	return width
+}()
+
+// updatedAtWidth は一覧の時刻の列の幅で、最も長い dateClockLayout に合わせる。
+const updatedAtWidth = len(dateClockLayout)
+
+// openPullRequestColumnGap は一覧の列の間の空白。1 つでは、右寄せした時刻と左寄せした理由がつながって読めるため 2 つにする。
+const openPullRequestColumnGap = "  "
+
+// openPullRequestList は一覧のタブに描く内容。
+type openPullRequestList struct {
+	prs       github.OpenPullRequests
+	checkedAt time.Time // prs を取得した回の開始時刻
+	// now は行の時刻の書き方を決める基準。prs より後の取得に失敗していれば、その回の開始時刻にする。
+	// checkedAt を基準にしないのは、日をまたいで取り直せずにいると、前日の更新を今日の時刻と読めてしまうため。
+	now       time.Time
+	updateErr error // prs より後の取得に失敗したときのエラー
+}
+
+// renderOpenPullRequests は open な PR の一覧を、件数の行に続けて "  14:03  yours      owner/repo PR#123 タイトル" の行で描画する。
+// 時刻は updatedAt を formatUpdatedAt で書いて右寄せし、その後ろに一覧に載った理由を出す。
+// 件数の行の後には、取り直せなかったことと、読めなかった PR があることを出す。
+// 載せきれなかった分があれば、末尾に "  and N more" を出す。
+func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string {
+	prs := list.prs
+	asOf := " · as of " + formatTimeOnDayOf(list.checkedAt, list.now)
+	heading := fmt.Sprintf("%d open pull requests", prs.TotalCount)
+	switch prs.TotalCount {
+	case 0:
+		heading = "No open pull requests"
+	case 1:
+		heading = "1 open pull request"
+	}
+	lines := []string{faintStyle.Render(heading + asOf)}
+	if list.updateErr != nil {
+		lines = append(lines, draftStyle.Render("could not update: "+oneLine(list.updateErr.Error())))
+	}
+	if prs.NumUnreadable > 0 {
+		lines = append(lines, draftStyle.Render(fmt.Sprintf("%d could not be read: %s", prs.NumUnreadable, strings.Join(prs.PartialErrors, "; "))))
+	}
+	headerIndent := strings.Repeat(" ", len(eventIndent)+updatedAtWidth+len(openPullRequestColumnGap)+involvementLabelWidth+len(openPullRequestColumnGap))
+	for _, pr := range prs.Items {
+		var linkURL string
+		if opts.IsTUI {
+			linkURL = pr.URL
+		}
+		updatedAt := fmt.Sprintf("%*s", updatedAtWidth, formatUpdatedAt(pr.UpdatedAt, list.now))
+		// 自分の PR も薄くしない。一覧は自分が抱えている PR を見るためのもので、自分の PR こそ目に入ってほしいため
+		tone := headerNormal
+		if pr.IsDraft {
+			tone = headerDraft
+		}
+		lines = append(lines, eventIndent+faintStyle.Render(updatedAt)+openPullRequestColumnGap+
+			renderInvolvement(pr.Involvement)+openPullRequestColumnGap+renderItemHeader(pr.Item, tone, linkURL))
+		if opts.ShowURL && pr.URL != "" {
+			lines = append(lines, headerIndent+renderURL(pr.URL, linkURL))
+		}
+	}
+	if more := prs.TotalCount - len(prs.Items) - prs.NumUnreadable; more > 0 {
+		lines = append(lines, eventIndent+faintStyle.Render(fmt.Sprintf("and %d more", more)))
+	}
+	for i, l := range lines {
+		lines[i] = truncate(l, opts.Width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderInvolvement は一覧に載った理由を、列の幅に左寄せで描画する。
+// レビューを依頼されているものだけは自分の対応を待っているため、タイムラインの操作と同じ色で目立たせ、ほかは薄くする。
+func renderInvolvement(involvement github.Involvement) string {
+	label := fmt.Sprintf("%-*s", involvementLabelWidth, involvementLabels[involvement])
+	if involvement == github.InvolvementReviewRequested {
+		return actionStyle.Render(label)
+	}
+	return faintStyle.Render(label)
+}
+
+// formatUpdatedAt は一覧の時刻を、now から離れるほど粗く書く。今日なら時刻、今月なら日付と時刻、
+// 今年なら日付、それより前なら年月日。年を出さないと、去年以前の更新が今年の同じ日付のものと見分けられないため。
+//
+// now より後の更新は時刻だけで書く。now は取得の開始時刻で、応答までの間に更新された PR が日や月の境目をまたぐと、
+// 直前の更新なのに粗い日付で出てしまうため。
+func formatUpdatedAt(t, now time.Time) string {
+	t = t.In(now.Location())
+	switch {
+	case t.After(now):
+		return t.Format(clockLayout)
+	case t.Year() == now.Year() && t.Month() == now.Month():
+		return formatTimeOnDayOf(t, now)
+	case t.Year() == now.Year():
+		return t.Format(dateLayout)
+	}
+	return t.Format(yearDateLayout)
 }
