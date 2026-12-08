@@ -15,7 +15,7 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
   ● owner/repo PR#123 Add feature
   │   13:59 commented (2) bob
   │   13:58 approved alice
-↑/↓: scroll  g/G: top/bottom  space: mark read  t: switch  r: refresh  q: quit
+↑/↓: scroll  g/G: top/bottom  space: mark read  tab: switch  r: refresh  q: quit
 ```
 
 ## What it shows
@@ -70,7 +70,7 @@ Actions:
 
 ### Open pull requests
 
-Press `t` in the TUI to switch to a list of the open pull requests you are involved in, as of the last poll. They are found with the same four conditions as the timeline, however long ago they were updated, and drafts are included. The most recently updated comes first:
+Press `Tab` in the TUI to switch to a list of the open pull requests you are involved in, as of the last poll. They are found with the same four conditions as the timeline, however long ago they were updated, and drafts are included. The most recently updated comes first:
 
 ```text
 gh-timeline — @you                       checked 14:05 · next 14:10 · every 5m0s
@@ -82,7 +82,7 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
    2024/12/07  assigned   owner/other PR#3 Draft idea
   ...
   and 4 more
-↑/↓: scroll  g/G: top/bottom  t: switch  r: refresh  q: quit
+↑/↓: scroll  g/G: top/bottom  tab: switch  r: refresh  q: quit
 ```
 
 - `as of 14:05`: when the list was fetched. The date is added if it was on another day
@@ -98,7 +98,7 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
 - `owner/repo PR#130 Fix typo`: the same heading as in the timeline. For drafts, the whole heading is gray
 - `and 4 more`: shown when there are more than 50
 
-The second line lists the tabs, with the one shown highlighted and the number of open pull requests next to `open PRs`. Press `t` again to go back to the timeline.
+The second line lists the tabs, with the one shown highlighted and the number of open pull requests next to `open PRs`. Press `Tab` again to go back to the timeline.
 
 The list is fetched with each poll, separately from the timeline, so a slow or failed list does not hold up the timeline. `-dump` does not fetch it.
 
@@ -159,7 +159,7 @@ gh timeline -dump
 - `g` / `G`: jump to the top / bottom
 - `Space`: mark everything shown as read
   - What the first successful poll finds on startup starts out as read.
-- `t`: switch between the timeline and the list of open pull requests
+- `Tab`: switch between the timeline and the list of open pull requests
   - Each keeps its own scroll position.
 - `r`: check for updates now
 - `q` / `Ctrl+C`: quit

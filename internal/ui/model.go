@@ -196,7 +196,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			cmd := m.startFetch(time.Now())
 			return m, cmd
-		case "t":
+		case "tab":
 			if m.activeTab == tabOpenPullRequests {
 				m.activeTab = tabTimeline
 				return m, nil
@@ -438,7 +438,7 @@ func (m Model) shortStatusLine() string {
 	return faintStyle.Render(text)
 }
 
-// footerSeparator はフッタの項目の間の空白。3 つでは t: switch を足したタイムラインのタブで 83 桁になり、
+// footerSeparator はフッタの項目の間の空白。3 つでは tab: switch を足したタイムラインのタブで 85 桁になり、
 // 80 桁の端末で末尾の q: quit が切れるため 2 つにする。
 const footerSeparator = "  "
 
@@ -447,7 +447,7 @@ func (m Model) footer() string {
 	if m.activeTab == tabTimeline {
 		keyHints = append(keyHints, "space: mark read")
 	}
-	keyHints = append(keyHints, "t: switch", "r: refresh", "q: quit")
+	keyHints = append(keyHints, "tab: switch", "r: refresh", "q: quit")
 	keys := faintStyle.Render(strings.Join(keyHints, footerSeparator))
 	// エラーと警告はキー案内より前に出す。後ろに付けると、80 桁の端末ではキー案内だけで
 	// 幅をほぼ使い切り、切り詰めで本文が消えてしまうため。

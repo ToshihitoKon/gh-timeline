@@ -347,7 +347,7 @@ func TestModel_FetchErrorShownInFooter(t *testing.T) {
 	}
 }
 
-var tKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")}
+var tabKey = tea.KeyMsg{Type: tea.KeyTab}
 
 func press(m Model, key tea.KeyMsg) Model {
 	next, _ := m.Update(key)
@@ -370,11 +370,11 @@ func applyOpenPullRequests(m Model, items ...github.OpenPullRequest) Model {
 func TestModel_TTogglesTabs(t *testing.T) {
 	m := applyOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), openPR(9, "Listed", time.Now()))
 
-	m = press(m, tKey)
+	m = press(m, tabKey)
 	if view := ansi.Strip(m.View()); !strings.Contains(view, "o/r PR#9 Listed") {
 		t.Errorf("view after t does not list the open pull request:\n%s", view)
 	}
-	m = press(m, tKey)
+	m = press(m, tabKey)
 	if view := ansi.Strip(m.View()); strings.Contains(view, "PR#9") || !strings.Contains(view, "No updates since") {
 		t.Errorf("view after t twice is not the timeline:\n%s", view)
 	}
@@ -407,7 +407,7 @@ func TestModel_TabLineReversesActiveTab(t *testing.T) {
 	if got, want := viewLineRaw(m, 1), activeTabStyle.Render(" timeline "); !strings.HasPrefix(got, want) {
 		t.Errorf("tab line = %q, want it to start with the reversed %q", got, want)
 	}
-	if got, want := viewLineRaw(press(m, tKey), 1), activeTabStyle.Render(" open PRs "); !strings.HasSuffix(got, want) {
+	if got, want := viewLineRaw(press(m, tabKey), 1), activeTabStyle.Render(" open PRs "); !strings.HasSuffix(got, want) {
 		t.Errorf("tab line = %q, want it to end with the reversed %q", got, want)
 	}
 }
@@ -450,13 +450,13 @@ func TestModel_NarrowTitleLineKeepsTitle(t *testing.T) {
 
 func TestModel_FooterPerTab(t *testing.T) {
 	m := newReadyModel(fakeFetcher{})
-	if got, want := ansi.Strip(m.footer()), "↑/↓: scroll  g/G: top/bottom  space: mark read  t: switch  r: refresh  q: quit"; got != want {
+	if got, want := ansi.Strip(m.footer()), "↑/↓: scroll  g/G: top/bottom  space: mark read  tab: switch  r: refresh  q: quit"; got != want {
 		t.Errorf("timeline footer = %q, want %q", got, want)
 	}
 	if w := ansi.StringWidth(m.footer()); w > 80 {
 		t.Errorf("timeline footer width = %d, want <= 80", w)
 	}
-	if got, want := ansi.Strip(press(m, tKey).footer()), "↑/↓: scroll  g/G: top/bottom  t: switch  r: refresh  q: quit"; got != want {
+	if got, want := ansi.Strip(press(m, tabKey).footer()), "↑/↓: scroll  g/G: top/bottom  tab: switch  r: refresh  q: quit"; got != want {
 		t.Errorf("open PRs footer = %q, want %q", got, want)
 	}
 }
@@ -471,7 +471,7 @@ func TestModel_FooterSeparatesWarningLikeKeys(t *testing.T) {
 
 func TestModel_OpenPullRequestsLoadingBeforeFirstFetch(t *testing.T) {
 	// タイムラインの取得が先に終わっても、一覧の取得が終わるまでは Loading... のまま
-	m := press(applyFetch(newReadyModel(fakeFetcher{})), tKey)
+	m := press(applyFetch(newReadyModel(fakeFetcher{})), tabKey)
 	if view := m.View(); !strings.Contains(view, "Loading...") {
 		t.Errorf("open PRs tab before the first fetch does not show Loading...:\n%s", view)
 	}
@@ -553,7 +553,7 @@ func TestModel_OpenPullRequestsErrorStaysOutOfFooter(t *testing.T) {
 	if footer := ansi.Strip(m.footer()); strings.Contains(footer, "boom") {
 		t.Errorf("footer = %q, want no open pull requests error", footer)
 	}
-	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "Open pull requests unavailable: boom") {
+	if view := ansi.Strip(press(m, tabKey).View()); !strings.Contains(view, "Open pull requests unavailable: boom") {
 		t.Errorf("open PRs tab without a list does not say why it is unavailable:\n%s", view)
 	}
 }
@@ -564,7 +564,7 @@ func TestModel_OpenPullRequestsErrorKeepsPreviousList(t *testing.T) {
 	m := deliverOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), fetchedAt, &listed, nil)
 	m = deliverOpenPullRequests(m, fetchedAt.Add(9*time.Hour), nil, errors.New("boom"))
 
-	view := ansi.Strip(press(m, tKey).View())
+	view := ansi.Strip(press(m, tabKey).View())
 	for _, want := range []string{
 		"1 open pull request · as of 11/19 23:00",
 		"could not update: boom",
@@ -578,7 +578,7 @@ func TestModel_OpenPullRequestsErrorKeepsPreviousList(t *testing.T) {
 
 	// 次に取得できれば、取得できなかった旨を消す
 	m = applyOpenPullRequests(m, openPR(9, "Listed", time.Now()))
-	if view := ansi.Strip(press(m, tKey).View()); strings.Contains(view, "could not update") {
+	if view := ansi.Strip(press(m, tabKey).View()); strings.Contains(view, "could not update") {
 		t.Errorf("open PRs tab still says it could not update after a successful fetch:\n%s", view)
 	}
 }
@@ -586,7 +586,7 @@ func TestModel_OpenPullRequestsErrorKeepsPreviousList(t *testing.T) {
 func TestModel_StopsFetchingUnsupportedOpenPullRequests(t *testing.T) {
 	unsupported := fmt.Errorf("%w: invalid type", github.ErrOpenPullRequestsUnsupported)
 	m := deliverOpenPullRequests(applyFetch(newReadyModel(fakeFetcher{})), time.Now(), nil, unsupported)
-	if view := ansi.Strip(press(m, tKey).View()); !strings.Contains(view, "This GitHub host cannot search open pull requests.") {
+	if view := ansi.Strip(press(m, tabKey).View()); !strings.Contains(view, "This GitHub host cannot search open pull requests.") {
 		t.Errorf("open PRs tab does not say the host cannot search them:\n%s", view)
 	}
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
@@ -606,7 +606,7 @@ func TestModel_ResizeRendersHiddenOpenPullRequestsOnSwitch(t *testing.T) {
 	if got := m.openPullRequestsView.View(); !strings.Contains(got, "not re-rendered") {
 		t.Errorf("hidden open PRs tab was re-rendered on resize:\n%s", got)
 	}
-	if got := ansi.Strip(press(m, tKey).View()); !strings.Contains(got, "o/r PR#9 Listed") {
+	if got := ansi.Strip(press(m, tabKey).View()); !strings.Contains(got, "o/r PR#9 Listed") {
 		t.Errorf("open PRs tab was not re-rendered when shown after a resize:\n%s", got)
 	}
 }
@@ -617,7 +617,7 @@ func TestModel_TabsKeepScrollPosition(t *testing.T) {
 	m.refreshTimeline()
 	m.timelineView.SetYOffset(2)
 
-	m = press(press(m, tKey), tKey)
+	m = press(press(m, tabKey), tabKey)
 	if m.timelineView.YOffset != 2 {
 		t.Errorf("YOffset = %d, want 2 after switching tabs back and forth", m.timelineView.YOffset)
 	}
@@ -631,9 +631,9 @@ func TestModel_TimelineKeepsReadingPositionWhileOnOtherTab(t *testing.T) {
 	m.timelineView.SetYOffset(5)
 	before := m.timelineView.View()
 
-	m = press(m, tKey)
+	m = press(m, tabKey)
 	m = applyFetch(m, newItem(1, 1))
-	m = press(m, tKey)
+	m = press(m, tabKey)
 	if after := m.timelineView.View(); after != before {
 		t.Errorf("visible lines changed while on the open PRs tab:\nbefore\n%s\nafter\n%s", before, after)
 	}
@@ -641,7 +641,7 @@ func TestModel_TimelineKeepsReadingPositionWhileOnOtherTab(t *testing.T) {
 
 func TestModel_SpaceIgnoredOnOpenPullRequestsTab(t *testing.T) {
 	m := applyFetch(applyFetch(newReadyModel(fakeFetcher{})), newItem(1, 1))
-	m = press(press(m, tKey), spaceKey)
+	m = press(press(m, tabKey), spaceKey)
 	if m.readBatchCount != 0 {
 		t.Errorf("readBatchCount = %d, want 0 (space on the open PRs tab must not mark the timeline read)", m.readBatchCount)
 	}
