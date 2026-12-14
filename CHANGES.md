@@ -2,6 +2,13 @@
 
 Entries from v0.3.0 on are written by [release-please](https://github.com/googleapis/release-please) from pull request titles. Breaking changes and how to migrate are listed under "⚠ BREAKING CHANGES". Entries up to v0.2.0 list only breaking changes.
 
+## [0.8.0](https://github.com/ToshihitoKon/gh-timeline/compare/v0.7.0...v0.8.0) (2026-12-14)
+
+
+### Features
+
+* **ui:** highlight team review requests nobody has reviewed yet ([#82](https://github.com/ToshihitoKon/gh-timeline/issues/82)) ([5f2c295](https://github.com/ToshihitoKon/gh-timeline/commit/5f2c295dad59e5c529025edc63f92a315de270a6))
+
 ## [0.7.0](https://github.com/ToshihitoKon/gh-timeline/compare/v0.6.0...v0.7.0) (2026-12-08)
 
 
