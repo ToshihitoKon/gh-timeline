@@ -170,6 +170,8 @@ var ErrOpenPullRequestsUnsupported = errors.New("this GitHub host cannot search 
 type OpenPullRequest struct {
 	Item
 	Involvement Involvement
+	// HasHumanReview は、作者以外の人が提出したレビューがあるか。bot のレビューは数えない。
+	HasHumanReview bool
 }
 
 // Involvement は、open な PR が一覧に載った理由になった自分との関係。複数に当てはまるときは、定義の順で先のものを選ぶ。

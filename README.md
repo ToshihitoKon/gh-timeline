@@ -92,7 +92,7 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
   - `requested`: your review is requested from you personally. Shown in the same color as timeline actions
   - `assigned`: it is assigned to you
   - `reviewed`: you have submitted a review. Pending reviews do not count
-  - `team`: with `-team-reviews`, none of the above, and its review is requested from a team
+  - `team`: with `-team-reviews`, none of the above, and its review is requested from a team. Shown in the same color as `requested` while no one other than the author has submitted a review. Reviews by bots do not count
   - `involved`: GitHub found it, but none of the above could be told from the response
   - If more than one applies, the first in this order is shown.
 - `owner/repo PR#130 Fix typo`: the same heading as in the timeline. For drafts, the whole heading is gray

@@ -599,7 +599,7 @@ func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string
 			tone = headerDraft
 		}
 		lines = append(lines, eventIndent+faintStyle.Render(updatedAt)+openPullRequestColumnGap+
-			renderInvolvement(pr.Involvement)+openPullRequestColumnGap+renderItemHeader(pr.Item, tone, linkURL))
+			renderInvolvement(pr)+openPullRequestColumnGap+renderItemHeader(pr.Item, tone, linkURL))
 		if opts.ShowURL && pr.URL != "" {
 			lines = append(lines, headerIndent+renderURL(pr.URL, linkURL))
 		}
@@ -614,10 +614,12 @@ func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string
 }
 
 // renderInvolvement は一覧に載った理由を、列の幅に左寄せで描画する。
-// レビューを依頼されているものだけは自分の対応を待っているため、タイムラインの操作と同じ色で目立たせ、ほかは薄くする。
-func renderInvolvement(involvement github.Involvement) string {
-	label := fmt.Sprintf("%-*s", involvementLabelWidth, involvementLabels[involvement])
-	if involvement == github.InvolvementReviewRequested {
+// 自分の対応を待っているものは、タイムラインの操作と同じ色で目立たせ、ほかは薄くする。
+// チームへの依頼は、誰もレビューしていなければ、個人への依頼と同じく自分が見る番になりうるため目立たせる。
+func renderInvolvement(pr github.OpenPullRequest) string {
+	label := fmt.Sprintf("%-*s", involvementLabelWidth, involvementLabels[pr.Involvement])
+	isAwaitingTeamReview := pr.Involvement == github.InvolvementTeamReviewRequested && !pr.HasHumanReview
+	if pr.Involvement == github.InvolvementReviewRequested || isAwaitingTeamReview {
 		return actionStyle.Render(label)
 	}
 	return faintStyle.Render(label)
