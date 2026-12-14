@@ -19,7 +19,7 @@ func TestModel_ViewKeepsHyperlinks(t *testing.T) {
 	item := newItem(7, 1)
 	item.URL = itemURL
 	m := applyFetch(newReadyModel(fakeFetcher{}), item)
-	// viewport や lipgloss を通しても OSC 8 が消えずに端末へ届く
+	// OSC 8 reaches the terminal intact even after passing through viewport and lipgloss
 	if view := m.View(); !strings.Contains(view, ansi.SetHyperlink(itemURL)) {
 		t.Errorf("view has no hyperlink to %s:\n%q", itemURL, view)
 	}
@@ -28,7 +28,8 @@ func TestModel_ViewKeepsHyperlinks(t *testing.T) {
 type fakeFetcher struct {
 	result github.SearchResult
 	err    error
-	// openPullRequests と openPullRequestsErr は一覧の取得の結果。両方 nil なら 0 件の一覧を返す。
+	// openPullRequests and openPullRequestsErr are the result of fetching the list. If both are
+	// nil, an empty list is returned.
 	openPullRequests    *github.OpenPullRequests
 	openPullRequestsErr error
 }
@@ -44,7 +45,8 @@ func (f fakeFetcher) OpenPullRequests(context.Context) (*github.OpenPullRequests
 	return f.openPullRequests, f.openPullRequestsErr
 }
 
-// runCmd は tea.Cmd を実行し、返ってきた Msg を返す。tea.Batch でまとめた Cmd は、それぞれを実行した Msg を順に返す。
+// runCmd runs a tea.Cmd and returns the Msg it produced. For Cmds combined with tea.Batch, it
+// runs each one and returns their Msgs in order.
 func runCmd(t *testing.T, cmd tea.Cmd) []tea.Msg {
 	t.Helper()
 	if cmd == nil {
@@ -62,7 +64,8 @@ func runCmd(t *testing.T, cmd tea.Cmd) []tea.Msg {
 	return msgs
 }
 
-// deliverCmd は cmd を実行して返ってきた Msg を m に流す。Update が返した Cmd は実行しない。
+// deliverCmd runs cmd and feeds the Msg it produced into m. It does not run the Cmd returned by
+// Update.
 func deliverCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
 	t.Helper()
 	for _, msg := range runCmd(t, cmd) {
@@ -96,7 +99,7 @@ func TestModel_FetchAppendsBatchOnlyWhenUpdated(t *testing.T) {
 		t.Fatalf("batches = %d, want 1", len(m.batches))
 	}
 
-	// 同じ結果がもう一度返っても、区切り行ごと追加しない
+	// Even if the same result comes back again, nothing is added, not even a separator line
 	m = applyFetch(m, item)
 	if len(m.batches) != 1 {
 		t.Errorf("batches = %d, want still 1", len(m.batches))
@@ -122,7 +125,7 @@ func TestModel_FirstFetchWithNoUpdatesReplacesLoading(t *testing.T) {
 
 func TestModel_FetchWithoutUpdatesKeepsContent(t *testing.T) {
 	m := applyFetch(newReadyModel(fakeFetcher{}), newItem(1, 1))
-	// 描き直したかどうかを、viewport の内容が置き換わるかで確かめる
+	// Whether it re-rendered is checked by whether the viewport content gets replaced
 	m.timelineView.SetContent("not re-rendered")
 
 	m = applyFetch(m)
@@ -141,14 +144,14 @@ func TestModel_ScrollFollowsTopOrKeepsReadingPosition(t *testing.T) {
 	m.batches = []timeline.Batch{batchAt(11, 40), batchAt(11, 45)}
 	m.refreshTimeline()
 
-	// 先頭を見ている間は、追記されても先頭に留まる
+	// While viewing the top, the view stays at the top even when content is appended
 	m.batches = append(m.batches, batchAt(11, 50))
 	m.refreshTimeline()
 	if m.timelineView.YOffset != 0 {
 		t.Errorf("YOffset = %d, want 0 while following the top", m.timelineView.YOffset)
 	}
 
-	// 過去を読んでいる間は、同じ行が見え続けるようオフセットをずらす
+	// While reading older content, the offset is shifted so the same lines stay visible
 	m.timelineView.SetYOffset(5)
 	before := m.timelineView.View()
 	m.batches = append(m.batches, batchAt(11, 55))
@@ -165,7 +168,7 @@ func TestModel_StalePollTickIgnoredAfterManualRefresh(t *testing.T) {
 	if !m.isFetching {
 		t.Fatal("r did not start fetching")
 	}
-	// r より前に予約した tick が、取得中と取得後のそれぞれで届く
+	// A tick scheduled before r arrives once during the fetch and once after it
 	if _, tickCmd := m.Update(pollTickMsg{seq: 0}); tickCmd != nil {
 		t.Error("stale poll tick started another fetch while fetching")
 	}
@@ -175,8 +178,8 @@ func TestModel_StalePollTickIgnoredAfterManualRefresh(t *testing.T) {
 	}
 }
 
-// newItem は検索結果に入る PR を、指定の分前に alice がコメントした状態で作る。
-// 番号を変えると Tracker が別の PR として扱い、必ず新しい更新になる。
+// newItem creates a PR for the search results, commented on by alice the given number of minutes
+// ago. Tracker treats a different number as a different PR, so it is always a new update.
 func newItem(number int, minutesAgo int) github.Item {
 	at := time.Now().Add(-time.Duration(minutesAgo) * time.Minute)
 	item := entry().Item
@@ -186,25 +189,26 @@ func newItem(number int, minutesAgo int) github.Item {
 	return item
 }
 
-// deliverFetch は startedAt に始めた取得が result と err を返した状況を Model に流し、Update が返した Cmd も返す。
+// deliverFetch feeds the Model a fetch started at startedAt that returned result and err, and
+// also returns the Cmd returned by Update.
 func deliverFetch(m Model, startedAt time.Time, result github.SearchResult, err error) (Model, tea.Cmd) {
 	m.isFetching = true
 	next, cmd := m.Update(fetchedMsg{poll: m.tracker.StartPoll(startedAt), result: result, err: err})
 	return next.(Model), cmd
 }
 
-// applyResult は取得が成功し、result が返ってきた状況を Model に流す。
+// applyResult feeds the Model a successful fetch that returned result.
 func applyResult(m Model, result github.SearchResult) Model {
 	m, _ = deliverFetch(m, time.Now(), result, nil)
 	return m
 }
 
-// applyFetch は取得が成功し、items が返ってきた状況を Model に流す。
+// applyFetch feeds the Model a successful fetch that returned items.
 func applyFetch(m Model, items ...github.Item) Model {
 	return applyResult(m, github.SearchResult{Viewer: "me", Items: items})
 }
 
-// failFetch は取得が失敗した状況を Model に流す。
+// failFetch feeds the Model a failed fetch.
 func failFetch(m Model) Model {
 	m, _ = deliverFetch(m, time.Now(), github.SearchResult{}, errors.New("boom"))
 	return m
@@ -249,7 +253,7 @@ func TestModel_PartialErrorsShowInFooterWithResults(t *testing.T) {
 		t.Errorf("footer = %q, want the partial error on one line", footer)
 	}
 
-	// 次の取得でエラーが無くなれば警告を消す
+	// The warning is cleared once the next fetch has no errors
 	m = applyFetch(m)
 	if footer := ansi.Strip(m.footer()); strings.Contains(footer, "missing") {
 		t.Errorf("footer = %q, want no warning after a clean fetch", footer)
@@ -265,7 +269,7 @@ func TestModel_TruncatedWarningShowsInFooter(t *testing.T) {
 }
 
 func TestModel_LaterFetchIsUnreadUntilSpace(t *testing.T) {
-	m := applyFetch(newReadyModel(fakeFetcher{})) // 初回は更新なし
+	m := applyFetch(newReadyModel(fakeFetcher{})) // no updates on the first fetch
 	m = applyFetch(m, newItem(1, 1))
 	if m.readBatchCount != 0 {
 		t.Fatalf("readBatchCount = %d, want 0 before space", m.readBatchCount)
@@ -341,7 +345,8 @@ func TestModel_FetchErrorShownInFooter(t *testing.T) {
 	if got := ansi.Strip(m.footer()); !strings.Contains(got, "error: gh api: exit status 1: HTTP 401") {
 		t.Errorf("footer = %q, want single-line error", got)
 	}
-	// 80 桁の端末で切り詰めても、キー案内に押し出されずにエラーの本文が読める
+	// Even when truncated on an 80-column terminal, the error text stays readable instead of
+	// being pushed out by the key hints
 	if got := ansi.Strip(truncate(m.footer(), m.timelineView.Width)); !strings.Contains(got, "error: gh api: exit status 1: HTTP 401") {
 		t.Errorf("footer at width %d = %q, want the error text to survive truncation", m.timelineView.Width, got)
 	}
@@ -354,14 +359,16 @@ func press(m Model, key tea.KeyMsg) Model {
 	return next.(Model)
 }
 
-// deliverOpenPullRequests は、startedAt に始めた一覧の取得が prs と err を返した状況を Model に流す。
+// deliverOpenPullRequests feeds the Model a list fetch started at startedAt that returned prs and
+// err.
 func deliverOpenPullRequests(m Model, startedAt time.Time, prs *github.OpenPullRequests, err error) Model {
 	m.openPullRequests.isFetching = true
 	next, _ := m.Update(openPullRequestsFetchedMsg{startedAt: startedAt, prs: prs, err: err})
 	return next.(Model)
 }
 
-// applyOpenPullRequests は、一覧の取得が成功し、items だけが載った一覧が返ってきた状況を Model に流す。
+// applyOpenPullRequests feeds the Model a successful list fetch that returned a list containing
+// only items.
 func applyOpenPullRequests(m Model, items ...github.OpenPullRequest) Model {
 	prs := openPullRequestsOf(items...)
 	return deliverOpenPullRequests(m, time.Now(), &prs, nil)
@@ -380,12 +387,12 @@ func TestModel_TTogglesTabs(t *testing.T) {
 	}
 }
 
-// viewLineRaw は View の i 行目を、色を残したまま返す。
+// viewLineRaw returns line i of View with its colors kept.
 func viewLineRaw(m Model, i int) string {
 	return strings.Split(m.View(), "\n")[i]
 }
 
-// viewLine は View の i 行目を、色を除いて返す。
+// viewLine returns line i of View with its colors removed.
 func viewLine(m Model, i int) string {
 	return ansi.Strip(viewLineRaw(m, i))
 }
@@ -427,7 +434,7 @@ func TestModel_TitleLineDropsIntervalWhenLoginIsLong(t *testing.T) {
 	login := strings.Repeat("a", 27)
 	m, _ := deliverFetch(newReadyModel(fakeFetcher{}), time.Date(2026, 11, 20, 11, 45, 0, 0, time.Local), github.SearchResult{Viewer: login}, nil)
 	got := viewLine(m, 0)
-	// 間隔を落としてでも、次の取得の時刻を切らずに出す
+	// The next fetch time is shown untruncated, even at the cost of dropping the interval
 	if !strings.Contains(got, "checked 11:45 · next ") || strings.Contains(got, "every") {
 		t.Errorf("title line = %q, want the status without the interval", got)
 	}
@@ -470,7 +477,7 @@ func TestModel_FooterSeparatesWarningLikeKeys(t *testing.T) {
 }
 
 func TestModel_OpenPullRequestsLoadingBeforeFirstFetch(t *testing.T) {
-	// タイムラインの取得が先に終わっても、一覧の取得が終わるまでは Loading... のまま
+	// Even if the timeline fetch finishes first, it stays Loading... until the list fetch finishes
 	m := press(applyFetch(newReadyModel(fakeFetcher{})), tabKey)
 	if view := m.View(); !strings.Contains(view, "Loading...") {
 		t.Errorf("open PRs tab before the first fetch does not show Loading...:\n%s", view)
@@ -494,7 +501,7 @@ func TestModel_PollFetchesTimelineAndOpenPullRequests(t *testing.T) {
 	}
 }
 
-// blockingFetcher は、release を閉じるまで一覧の取得から戻らない。
+// blockingFetcher does not return from fetching the list until release is closed.
 type blockingFetcher struct {
 	fakeFetcher
 	release chan struct{}
@@ -511,7 +518,8 @@ func TestModel_TimelineDoesNotWaitForOpenPullRequests(t *testing.T) {
 	next, cmd := newReadyModel(f).Update(pollTickMsg{seq: 0})
 	m := next.(Model)
 
-	// 一覧の取得を待ってから返す作りだとここで止まるため、Cmd の実行ごと別の goroutine で行う
+	// If the implementation waited for the list fetch before returning, the test would hang here,
+	// so running the Cmd is done entirely in a separate goroutine
 	msgs := make(chan tea.Msg, 2)
 	go func() {
 		msg := cmd()
@@ -535,8 +543,9 @@ func TestModel_TimelineDoesNotWaitForOpenPullRequests(t *testing.T) {
 		t.Errorf("isFetching = %v, batches = %d; want the timeline updated without the list", m.isFetching, len(m.batches))
 	}
 
-	// 一覧の取得が終わる前の取得（r キーなど）では、一覧を重ねて取りに行かない。
-	// 一覧の取得は release まで戻らないため、Cmd を実行せず、タイムラインの取得だけかを確かめる。
+	// A fetch made before the list fetch finishes (such as with the r key) does not fetch the list
+	// again on top of it. The list fetch does not return until release, so instead of running the
+	// Cmd, this checks that it is only the timeline fetch.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	if msg := cmd(); !isFetchedMsg(msg) {
 		t.Errorf("r returned %T, want only the timeline fetch while the open pull requests fetch is running", msg)
@@ -568,7 +577,7 @@ func TestModel_OpenPullRequestsErrorKeepsPreviousList(t *testing.T) {
 	for _, want := range []string{
 		"1 open pull request · as of 11/19 23:00",
 		"could not update: boom",
-		// 前日の更新を、今日の時刻と読めないよう日付付きで書く
+		// An update from the previous day is shown with its date so it is not read as a time today
 		"  11/19 22:00  yours      o/r PR#9 Listed",
 	} {
 		if !strings.Contains(view, want) {
@@ -576,7 +585,7 @@ func TestModel_OpenPullRequestsErrorKeepsPreviousList(t *testing.T) {
 		}
 	}
 
-	// 次に取得できれば、取得できなかった旨を消す
+	// Once the next fetch succeeds, the notice that the fetch failed is cleared
 	m = applyOpenPullRequests(m, openPR(9, "Listed", time.Now()))
 	if view := ansi.Strip(press(m, tabKey).View()); strings.Contains(view, "could not update") {
 		t.Errorf("open PRs tab still says it could not update after a successful fetch:\n%s", view)

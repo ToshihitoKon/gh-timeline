@@ -9,38 +9,39 @@ import (
 	"github.com/ToshihitoKon/gh-timeline/internal/github"
 )
 
-// FetchTimeout は 1 回のポーリングで GitHub API の応答を待つ上限。
-// 4 つの検索をまとめた GraphQL クエリは通常数秒で返るが、ネットワーク断などで
-// 応答が戻らないとポーリングの自己クロックが止まってしまうため、間隔（既定 5 分）より
-// 十分短い値で打ち切る。
+// FetchTimeout is the longest one poll waits for a GitHub API response.
+// The GraphQL query combining the four searches usually returns in a few seconds, but if no
+// response comes back, e.g. due to a network outage, the poll's self-clocking stops, so the
+// request is cut off at a value well shorter than the interval (5 minutes by default).
 const FetchTimeout = 60 * time.Second
 
-// Fetcher は自分が関わる PR / issue を検索する。テストで差し替える。
+// Fetcher searches the PRs / issues you are involved in. Replaced in tests.
 type Fetcher interface {
 	Search(ctx context.Context, since time.Time) (github.SearchResult, error)
 }
 
-// Poll は 1 回のポーリングの開始時刻と検索範囲の始点。
-// TUI も -dump も、StartPoll で作り、Fetch で検索し、同じ値を Apply に渡す。
+// Poll is the start time and search range start of one poll.
+// Both the TUI and -dump create it with StartPoll, search with Fetch, and pass the same value
+// to Apply.
 type Poll struct {
 	StartedAt time.Time
 	Since     time.Time
 }
 
-// StartPoll は startedAt に始めるポーリングの検索範囲を決める。
+// StartPoll decides the search range of a poll started at startedAt.
 func (t *Tracker) StartPoll(startedAt time.Time) Poll {
 	return Poll{StartedAt: startedAt, Since: t.Since()}
 }
 
-// Fetch は p の検索範囲を検索し、timeout で打ち切る。
+// Fetch searches p's search range, cutting it off after timeout.
 func (p Poll) Fetch(fetcher Fetcher, timeout time.Duration) (github.SearchResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return fetcher.Search(ctx, p.Since)
 }
 
-// MissingResultsWarning は、結果の一部を取得できなかったことを知らせる文言を返す。
-// 取得できなかったものが無ければ空文字列を返す。
+// MissingResultsWarning returns a message saying that part of the results could not be fetched.
+// It returns an empty string if nothing failed to be fetched.
 func MissingResultsWarning(result github.SearchResult) string {
 	if len(result.PartialErrors) == 0 {
 		return ""
@@ -48,8 +49,8 @@ func MissingResultsWarning(result github.SearchResult) string {
 	return "some results are missing: " + strings.Join(result.PartialErrors, "; ")
 }
 
-// TruncatedWarning は、検索の上限件数を超えて取りこぼしたことを知らせる文言を返す。
-// 取りこぼしが無ければ空文字列を返す。
+// TruncatedWarning returns a message saying that results were missed because the search hit its
+// result limit. It returns an empty string if nothing was missed.
 func TruncatedWarning(result github.SearchResult) string {
 	if !result.Truncated {
 		return ""

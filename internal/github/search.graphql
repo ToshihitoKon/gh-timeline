@@ -13,17 +13,18 @@ fragment results on SearchResultItemConnection {
       repository { nameWithOwner }
       headRefName
       headRepository { nameWithOwner }
-      # last: 10 は、ポーリング間隔の間に 1 つの PR / issue で起きる操作がふつう 10 件に収まるため。
-      # 超えた分は古いものから表示されない。
+      # last: 10 because the operations on one PR / issue within a polling interval usually fit in 10.
+      # Beyond that, the oldest ones are not shown.
       timelineItems(last: 10, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_COMMIT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {
         nodes { ...timelineItem }
       }
-      # レビューを timelineItems の PULL_REQUEST_REVIEW で取らないのは、既存スレッドへの返信で
-      # 作られるレビューが timelineItems に含まれず、updatedAt だけが進んで取りこぼすため。
-      # latestReviews で補わないのは、reviews が提出した順に並び、下書きのまま長く置いてから
-      # 提出したレビューも末尾に来るため。latestReviews は人ごとに最新の 1 件しか返さない。
-      # last: 10 で止めているのは、件数がそのまま各レビューの comments を取る回数としてコストに数えられ、
-      # 1 件増やすと firstPages で 1 ポイント増えるため。
+      # Reviews are not fetched via PULL_REQUEST_REVIEW in timelineItems because reviews created by
+      # replying to existing threads are not included there; only updatedAt advances and they are missed.
+      # latestReviews is not used to fill the gap because reviews are ordered by submission, so a
+      # review left as a draft for a long time and then submitted also comes last. latestReviews
+      # returns only the newest one per person.
+      # It stops at last: 10 because the count is charged as the number of times each review's
+      # comments are fetched, and one more adds 1 point to firstPages.
       reviews(last: 10) {
         nodes { ...review }
       }
@@ -36,9 +37,9 @@ fragment results on SearchResultItemConnection {
       stateReason
       updatedAt
       repository { nameWithOwner }
-      # last: 10 は PR の timelineItems と同じ理由。
-      # CROSS_REFERENCED_EVENT を取るのは、開いている issue を PR の Closes #N で参照すると、
-      # GitHub が updatedAt を進めて、ほかには CrossReferencedEvent だけを記録するため。
+      # last: 10 for the same reason as the PR's timelineItems.
+      # CROSS_REFERENCED_EVENT is fetched because when a PR references an open issue with Closes #N,
+      # GitHub advances updatedAt and records nothing else but a CrossReferencedEvent.
       timelineItems(last: 10, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {
         nodes { ...timelineItem }
       }
@@ -46,8 +47,8 @@ fragment results on SearchResultItemConnection {
   }
 }
 
-# actor / author の __typename は bot を見分けるために取る。GraphQL の Bot の login には
-# REST のような [bot] が付かず、login だけでは同じ名前の人と見分けられないため。
+# The __typename of actor / author is fetched to identify bots. In GraphQL, a Bot's login has no
+# [bot] suffix as in REST, so the login alone cannot tell it apart from a person with the same name.
 fragment timelineItem on Node {
   __typename
   id
@@ -64,18 +65,19 @@ fragment timelineItem on Node {
   ... on CrossReferencedEvent { createdAt actor { __typename login } source { __typename ... on PullRequest { number repository { nameWithOwner } } ... on Issue { number repository { nameWithOwner } } } }
 }
 
-# レビューを timelineItem と別のフラグメントにしているのは、timelineItem に comments を置くと
-# timelineItems の下でも各ノードの comments を取る回数としてコストに数えられるため。
-# itemTypes にレビューを含めていなくても数えられ、firstPages で 10 ポイント多くかかる。
-# comments を 10 件までにしているのは、返信だけのレビューはふつう 1 件で、
-# 返信かどうかの判定に全件は要らないため。10 件を超えるレビューは返信として扱わない。
+# Reviews use a fragment separate from timelineItem because putting comments in timelineItem would
+# also charge, under timelineItems, the number of times each node's comments are fetched. It is
+# charged even though itemTypes does not include reviews, costing 10 more points in firstPages.
+# comments is limited to 10 because a reply-only review usually has 1, and deciding whether it is
+# a reply does not need all of them. Reviews with more than 10 are not treated as replies.
 fragment review on PullRequestReview {
   __typename
   id
   submittedAt
   state
-  # 本文は空かどうかしか使わないが全文を取る。PullRequestReview には本文の有無だけを返すフィールドが無く、
-  # bodyText なども全文を返すため。本文はコストには数えられず、応答が大きくなるだけ。
+  # Only whether the body is empty is used, but the full body is fetched. PullRequestReview has no
+  # field that returns only whether there is a body, and bodyText and the like also return the full
+  # text. The body is not charged in the cost; it only makes the response larger.
   body
   author { __typename login }
   comments(first: 10) { totalCount nodes { replyTo { id } } }

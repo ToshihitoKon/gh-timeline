@@ -71,15 +71,15 @@ func TestCheckFlags_RejectsNegativeSince(t *testing.T) {
 
 var dumpStartedAt = time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
 
-// fakeFetcher は決まった検索結果を返す。
+// fakeFetcher returns a fixed search result.
 type fakeFetcher struct{ result github.SearchResult }
 
 func (f fakeFetcher) Search(context.Context, time.Time) (github.SearchResult, error) {
 	return f.result, nil
 }
 
-// hangingFetcher は GitHub API の応答が戻らない状況を模し、ctx が終わるまで返らない。
-// 返すエラーは、打ち切られたときの github.Client と同じ形にする。
+// hangingFetcher simulates a GitHub API response that never comes back and does not return until
+// ctx is done. The error it returns has the same form as github.Client's when cut off.
 type hangingFetcher struct{}
 
 func (hangingFetcher) Search(ctx context.Context, _ time.Time) (github.SearchResult, error) {
@@ -87,7 +87,8 @@ func (hangingFetcher) Search(ctx context.Context, _ time.Time) (github.SearchRes
 	return github.SearchResult{}, fmt.Errorf("GitHub API: timed out: %w", ctx.Err())
 }
 
-// dump は -since 30m の初回ポーリングとして runDump を実行し、stdout と stderr に出したものを返す。
+// dump runs runDump as the first poll with -since 30m and returns what it wrote to stdout and
+// stderr.
 func dump(t *testing.T, fetcher timeline.Fetcher, timeout time.Duration) (stdout, stderr string, err error) {
 	t.Helper()
 	var outBuf, errBuf bytes.Buffer
@@ -179,7 +180,7 @@ func TestRunDump_GivesUpAfterTimeout(t *testing.T) {
 
 	select {
 	case got := <-done:
-		// github.Client が時間切れと書いたエラーを、包み直さずにそのまま返す
+		// The error in which github.Client reports the timeout is returned as is, without rewrapping
 		if want := "GitHub API: timed out: context deadline exceeded"; got.err == nil || got.err.Error() != want {
 			t.Fatalf("runDump() = %v, want %q", got.err, want)
 		}

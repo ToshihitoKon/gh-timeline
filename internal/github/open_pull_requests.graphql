@@ -1,6 +1,6 @@
 query openPullRequests($searchQuery: String!, $first: Int!) {
   viewer { login }
-  # type を ISSUE にしないのは、ISSUE では OR を含むクエリがエラーにならず 0 件で返るため。
+  # type is not ISSUE because with ISSUE a query containing OR returns 0 results instead of an error.
   search(query: $searchQuery, type: ISSUE_ADVANCED, first: $first) {
     issueCount
     nodes {
@@ -17,12 +17,14 @@ query openPullRequests($searchQuery: String!, $first: Int!) {
         viewerDidAuthor
         viewerLatestReviewRequest { requestedReviewer { __typename } }
         viewerLatestReview { state }
-        # first: 10 は、1 つの PR にアサインされる人がふつう数人に収まるため。超えた分に自分がいると assigned と出ない。
+        # first: 10 because the assignees of one PR usually number just a few. If you are among
+        # those beyond 10, assigned is not shown.
         assignees(first: 10) { nodes { login } }
-        # first: 10 は、1 つの PR にレビューを依頼する人とチームがふつう数件に収まるため。超えた分にだけチームがいると team と出ない。
+        # first: 10 because the people and teams requested to review one PR usually number just a
+        # few. If a team appears only beyond that, team is not shown.
         reviewRequests(first: 10) { nodes { requestedReviewer { __typename } } }
-        # first: 10 は、1 つの PR をレビューする人と bot がふつう数件に収まるため。超えた分にだけ人のレビューがあると、
-        # 誰もレビューしていないものとして team を目立たせてしまう。
+        # first: 10 because the people and bots reviewing one PR usually number just a few. If a
+        # person's review appears only beyond that, team is highlighted as if nobody had reviewed it.
         latestReviews(first: 10) { nodes { state author { __typename login } } }
       }
     }

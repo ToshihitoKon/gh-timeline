@@ -10,7 +10,8 @@ import (
 	"github.com/ToshihitoKon/gh-timeline/internal/github"
 )
 
-// recordingFetcher は渡された検索範囲の始点を覚え、ctx が終わるまで待つかどうかを選べる。
+// recordingFetcher records the search range start it is given, and can be set to wait until ctx
+// is done.
 type recordingFetcher struct {
 	gotSince  time.Time
 	isHanging bool
@@ -66,7 +67,8 @@ func TestPollFetch_GivesUpAfterTimeout(t *testing.T) {
 func TestTrackerApply_UsesSinceOfPoll(t *testing.T) {
 	tr := NewTracker(at(-30))
 	p := tr.StartPoll(at(0))
-	// p を始めてから Apply までに tracker の検索範囲が進んでも、p の結果は p の検索範囲で突き合わせる
+	// Even if the tracker's search range advances between starting p and Apply, p's results are
+	// compared using p's search range
 	tr.Apply(tr.StartPoll(at(30)), nil)
 
 	batch := tr.Apply(p, []github.Item{pr(1, -20, comment("c1", "alice", -20))})

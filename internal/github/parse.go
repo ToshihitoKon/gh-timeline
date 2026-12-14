@@ -9,20 +9,21 @@ import (
 	"unicode"
 )
 
-// ghostLogin は削除済みアカウントの表示名。GitHub の Web 表示に合わせている。
+// ghostLogin is the display name for a deleted account. It matches what GitHub shows on the web.
 const ghostLogin = "ghost"
 
-// firstPages は first_pages.graphql の応答の data。
+// firstPages is the data of a first_pages.graphql response.
 type firstPages struct {
 	Viewer struct{ Login string } `json:"viewer"`
-	// searches は検索結果を、first_pages.graphql で付けた別名（searchQueries のキー）ごとに持つ。
-	// 検索条件ごとのフィールドを並べないのは、名前を書く場所が増え、書き忘れた検索条件の結果を
-	// JSON の読み込みが黙って捨てるため。
+	// searches holds the search results keyed by the alias given in first_pages.graphql (a key of
+	// searchQueries). There is no field per search condition because that adds more places to
+	// write each name, and JSON decoding silently drops the results of a condition whose field was
+	// forgotten.
 	searches map[string]*searchConnection
 }
 
 func (p *firstPages) UnmarshalJSON(data []byte) error {
-	// メソッドを持たない型として読み、この UnmarshalJSON を呼び返さないようにする
+	// Decode as a type without methods so that this UnmarshalJSON is not called again
 	type viewerOnly firstPages
 	if err := json.Unmarshal(data, (*viewerOnly)(p)); err != nil {
 		return err
@@ -34,13 +35,15 @@ func (p *firstPages) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// namedConnection は検索条件の名前（first_pages.graphql の変数名）と、その検索結果。
+// namedConnection is the name of a search condition (a variable name in first_pages.graphql) and
+// its search result.
 type namedConnection struct {
 	name string
 	conn *searchConnection
 }
 
-// connections は names の検索結果を names の順に返す。応答に無い、または null の検索結果は空の結果にする。
+// connections returns the search results for names in the order of names. A search result that
+// is missing from the response or null becomes an empty result.
 func (p *firstPages) connections(names []string) []namedConnection {
 	conns := make([]namedConnection, 0, len(names))
 	for _, name := range names {
@@ -53,7 +56,7 @@ func (p *firstPages) connections(names []string) []namedConnection {
 	return conns
 }
 
-// openPullRequestsPage は open_pull_requests.graphql の応答の data。
+// openPullRequestsPage is the data of an open_pull_requests.graphql response.
 type openPullRequestsPage struct {
 	Viewer struct{ Login string } `json:"viewer"`
 	Search *struct {
@@ -62,15 +65,16 @@ type openPullRequestsPage struct {
 	} `json:"search"`
 }
 
-// rawOpenPullRequest は open な PR の一覧の検索結果の 1 件。自分との関係を表す項目は、一覧でだけ取得する。
+// rawOpenPullRequest is one search result in the list of open PRs. The fields describing the
+// viewer's relationship to the PR are fetched only for this list.
 type rawOpenPullRequest struct {
 	rawItem
-	Author                    *rawActor         `json:"author"` // 作者のアカウントが削除されていれば null
+	Author                    *rawActor         `json:"author"` // null if the author's account was deleted
 	ViewerDidAuthor           bool              `json:"viewerDidAuthor"`
-	ViewerLatestReviewRequest *rawReviewRequest `json:"viewerLatestReviewRequest"` // 自分へのレビュー依頼が無ければ null
+	ViewerLatestReviewRequest *rawReviewRequest `json:"viewerLatestReviewRequest"` // null if there is no review request to the viewer
 	ViewerLatestReview        *struct {
 		State string `json:"state"`
-	} `json:"viewerLatestReview"` // 自分のレビューが無ければ null
+	} `json:"viewerLatestReview"` // null if the viewer has no review
 	Assignees struct {
 		Nodes []rawActor `json:"nodes"`
 	} `json:"assignees"`
@@ -79,24 +83,24 @@ type rawOpenPullRequest struct {
 	} `json:"reviewRequests"`
 	LatestReviews struct {
 		Nodes []rawLatestReview `json:"nodes"`
-	} `json:"latestReviews"` // 人ごとに最新の 1 件
+	} `json:"latestReviews"` // the latest one per person
 }
 
 type rawLatestReview struct {
 	State  string    `json:"state"`
-	Author *rawActor `json:"author"` // アカウントが削除されていれば null
+	Author *rawActor `json:"author"` // null if the account was deleted
 }
 
 type rawReviewRequest struct {
-	RequestedReviewer *rawActor `json:"requestedReviewer"` // User / Team / Bot など。読めなければ null
+	RequestedReviewer *rawActor `json:"requestedReviewer"` // User / Team / Bot, etc. null if unreadable
 }
 
-// isToTeam は、r がチームへのレビュー依頼かを返す。
+// isToTeam reports whether r is a review request to a team.
 func (r *rawReviewRequest) isToTeam() bool {
 	return r != nil && r.RequestedReviewer != nil && r.RequestedReviewer.Typename == "Team"
 }
 
-// nextPage は next_page.graphql の応答の data。
+// nextPage is the data of a next_page.graphql response.
 type nextPage struct {
 	Search searchConnection `json:"search"`
 }
@@ -136,14 +140,14 @@ type rawItem struct {
 	} `json:"timelineItems"`
 	Reviews struct {
 		Nodes []rawEvent `json:"nodes"`
-	} `json:"reviews"` // PR のみ
-	HeadRefName    string `json:"headRefName"` // PR のみ
+	} `json:"reviews"` // PR only
+	HeadRefName    string `json:"headRefName"` // PR only
 	HeadRepository *struct {
 		NameWithOwner string `json:"nameWithOwner"`
-	} `json:"headRepository"` // PR のみ。fork が削除されると null
+	} `json:"headRepository"` // PR only. null if the fork was deleted
 }
 
-// key は convertItem で作る Item の Key と同じ値を返す。
+// key returns the same value as the Key of the Item built by convertItem.
 func (raw rawItem) key() string {
 	return itemKey(stripControl(raw.Repository.NameWithOwner), raw.Number)
 }
@@ -171,10 +175,10 @@ type rawEvent struct {
 	} `json:"commit"`
 	RequestedReviewer *struct {
 		Login string `json:"login"`
-		Name  string `json:"name"` // Team の場合
+		Name  string `json:"name"` // for a Team
 	} `json:"requestedReviewer"`
 	Assignee *rawActor `json:"assignee"`
-	Source   *rawRef   `json:"source"` // CrossReferencedEvent の参照元
+	Source   *rawRef   `json:"source"` // the referencing item of a CrossReferencedEvent
 }
 
 type rawRef struct {
@@ -189,8 +193,8 @@ type rawReviewComment struct {
 	ReplyTo *struct{} `json:"replyTo"`
 }
 
-// buildResult は検索結果を、条件をまたいで重複を除いた SearchResult にする。
-// partialErrors は、結果の一部を取得できなかったときのメッセージ。
+// buildResult turns the search results into a SearchResult with duplicates across conditions
+// removed. partialErrors are the messages for when part of the results could not be fetched.
 func buildResult(viewer string, conns []namedConnection, partialErrors []string) SearchResult {
 	result := SearchResult{Viewer: viewer, PartialErrors: uniqueMessages(partialErrors)}
 	seenKeys := map[string]bool{}
@@ -215,8 +219,9 @@ func buildResult(viewer string, conns []namedConnection, partialErrors []string)
 	return result
 }
 
-// uniqueMessages は msgs から重複を除き、最初に現れた順に並べる。
-// 権限の無いノードが複数あると、同じメッセージが件数の分だけ返るため。
+// uniqueMessages removes duplicates from msgs, keeping the order of first appearance.
+// This is needed because when there are several nodes without permission, the same message is
+// returned once per node.
 func uniqueMessages(msgs []string) []string {
 	var unique []string
 	for _, msg := range msgs {
@@ -227,8 +232,9 @@ func uniqueMessages(msgs []string) []string {
 	return unique
 }
 
-// buildOpenPullRequests は open な PR の検索結果を一覧にする。page.Search は null でないこと。
-// page.Viewer は自分の login で、アサインされているかの判断に使う。partialErrors は応答の errors のメッセージ。
+// buildOpenPullRequests turns the search results for open PRs into a list. page.Search must not
+// be null. page.Viewer is the viewer's login, used to decide whether the viewer is assigned.
+// partialErrors are the messages from the errors of the response.
 func buildOpenPullRequests(page *openPullRequestsPage, includeTeamReviews bool, partialErrors []string) *OpenPullRequests {
 	prs := &OpenPullRequests{TotalCount: page.Search.IssueCount, PartialErrors: uniqueMessages(partialErrors)}
 	for _, raw := range page.Search.Nodes {
@@ -243,18 +249,20 @@ func buildOpenPullRequests(page *openPullRequestsPage, includeTeamReviews bool, 
 			HasHumanReview: hasHumanReview(raw),
 		})
 	}
-	// 検索の sort:updated-desc に任せず並べ直すのは、検索インデックス上の更新日時と
-	// 応答の updatedAt が食い違いうるため。食い違うと、行に出す時刻の並びが崩れる。
+	// Re-sort instead of relying on the search's sort:updated-desc, because the update time in the
+	// search index can differ from updatedAt in the response. If they differ, the times shown on
+	// the rows end up out of order.
 	slices.SortStableFunc(prs.Items, func(a, b OpenPullRequest) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 	return prs
 }
 
-// involvementOf は、open な PR が一覧に載った理由を、Involvement の定義の順で最初に当てはまるもので返す。
-// どれにも当てはまらなければ InvolvementUnknown を返す。
+// involvementOf returns why an open PR is in the list, as the first Involvement that applies in
+// the order of its definition. If none applies, it returns InvolvementUnknown.
 //
-// viewerLatestReviewRequest の依頼先の種類まで見るのは、チーム経由の依頼もこの項目に入るかが
-// ドキュメントに無く、入る場合に、個人への依頼に絞った既定の設定でも requested と出てしまうため。
-// 入らない場合に備えて、チームへの依頼は reviewRequests からも探す。
+// It checks the kind of requested reviewer in viewerLatestReviewRequest because the documentation
+// does not say whether requests via a team also appear in this field; if they do, the PR would
+// show as requested even under the default setting, which is limited to requests to the viewer
+// personally. In case they do not, requests to a team are also looked for in reviewRequests.
 func involvementOf(raw rawOpenPullRequest, viewer string, includeTeamReviews bool) Involvement {
 	isAssigned := slices.ContainsFunc(raw.Assignees.Nodes, func(a rawActor) bool { return a.Login == viewer })
 	hasReviewed := raw.ViewerLatestReview != nil && raw.ViewerLatestReview.State != "PENDING"
@@ -275,11 +283,13 @@ func involvementOf(raw rawOpenPullRequest, viewer string, includeTeamReviews boo
 	return InvolvementUnknown
 }
 
-// hasHumanReview は、PR の作者以外の人が、提出したレビューを 1 件でも持っているかを返す。
+// hasHumanReview reports whether a person other than the PR's author has at least one submitted
+// review.
 //
-// 作者のレビューを除くのは、作者が自分の PR の差分にコメントするとレビューとして記録され、
-// 誰も見ていないのにレビュー済みになってしまうため。bot を除くのは、bot が自動でレビューする
-// リポジトリで、チームへの依頼がすべてレビュー済みになってしまうため。
+// Reviews by the author are excluded because when the author comments on their own PR's diff, it
+// is recorded as a review, and the PR would count as reviewed even though nobody has looked at it.
+// Bots are excluded because in repositories where a bot reviews automatically, every team review
+// request would count as reviewed.
 func hasHumanReview(raw rawOpenPullRequest) bool {
 	return slices.ContainsFunc(raw.LatestReviews.Nodes, func(r rawLatestReview) bool {
 		isByAuthor := r.Author != nil && raw.Author != nil && r.Author.Login == raw.Author.Login
@@ -287,8 +297,8 @@ func hasHumanReview(raw rawOpenPullRequest) bool {
 	})
 }
 
-// convertItem は検索結果の 1 件を Item にする。PR / issue 以外
-// （権限不足で中身が空のノードなど）は ok=false を返す。
+// convertItem turns one search result into an Item. For anything other than a PR / issue (such
+// as a node that is empty due to insufficient permission), it returns ok=false.
 func convertItem(raw rawItem) (Item, bool) {
 	var kind Kind
 	switch raw.Typename {
@@ -326,21 +336,28 @@ func convertItem(raw rawItem) (Item, bool) {
 	return item, true
 }
 
-// sortByTime はイベントを古い順に並べる。同じ時刻のイベントは元の並びを保つ。
+// sortByTime sorts events from oldest to newest. Events with the same time keep their original
+// order.
 func sortByTime(events []Event) {
 	slices.SortStableFunc(events, func(a, b Event) int { return a.At.Compare(b.At) })
 }
 
-// closedByMergeWindow は、MergedEvent からこの時間内に記録された ClosedEvent をマージに伴うものとみなす幅。
-// GitHub は ClosedEvent を MergedEvent の 1 秒後に記録することがある。
-// 時刻は秒単位のため、観測した 1 秒の差に余裕を持たせて 5 秒にした。
-// マージ済みの PR は開き直せず、マージより後に別の close は起きないため、幅を広げても残すべき closed を消すことはない。
+// closedByMergeWindow is the window within which a ClosedEvent recorded after a MergedEvent is
+// treated as part of the merge.
+// GitHub sometimes records the ClosedEvent 1 second after the MergedEvent.
+// Times have a resolution of one second, so it is set to 5 seconds to leave margin over the
+// observed 1-second gap.
+// A merged PR cannot be reopened and no other close can happen after the merge, so widening the
+// window never removes a closed event that should be kept.
 const closedByMergeWindow = 5 * time.Second
 
-// dropClosedByMerge は、マージ時に GitHub が MergedEvent と同時か直後に記録する ClosedEvent を除く。
-// "closed" まで出すと、マージとは別に閉じられたように読めるため。
-// 並び順で「merged の直後の closed」を探さず時刻で照らし合わせるのは、同時刻の 2 件の順序が決まっていないため。
-// マージ済みの PR の closed をすべて除かないのは、マージ前に閉じて開き直した回の closed を残すため。
+// dropClosedByMerge removes the ClosedEvent that GitHub records at the same time as or right
+// after the MergedEvent when a PR is merged.
+// Showing "closed" as well would read as if the PR had been closed separately from the merge.
+// It matches by time instead of looking for "the closed right after merged" in the order, because
+// the order of two events with the same time is not defined.
+// It does not remove every closed event of a merged PR, so that the closed events from times the
+// PR was closed and reopened before the merge are kept.
 func dropClosedByMerge(events []Event) []Event {
 	var mergedAts []time.Time
 	for _, ev := range events {
@@ -356,7 +373,8 @@ func dropClosedByMerge(events []Event) []Event {
 	})
 }
 
-// actorEventTypes は、行った人と時刻のほかに読む項目が無い GraphQL のイベント型と、その EventType。
+// actorEventTypes maps the GraphQL event types that have no fields to read other than the actor
+// and the time to their EventType.
 var actorEventTypes = map[string]EventType{
 	"MergedEvent":             EventMerged,
 	"ClosedEvent":             EventClosed,
@@ -374,8 +392,9 @@ func convertEvent(raw rawEvent) (Event, bool) {
 	case "IssueComment":
 		return Event{ID: raw.ID, Type: EventCommented, Actor: loginOrGhost(raw.Author), IsActorBot: raw.Author.isBot(), At: raw.CreatedAt}, true
 	case "PullRequestReview":
-		// 提出前（PENDING）のレビューは submittedAt が null。
-		// 他人の PENDING は API から見えず、自分の下書きを「更新」として出す意味もない。
+		// A review that has not been submitted yet (PENDING) has a null submittedAt.
+		// Other people's PENDING reviews are not visible through the API, and there is no point in
+		// showing the viewer's own draft as an "update".
 		if raw.SubmittedAt == nil {
 			return Event{}, false
 		}
@@ -406,7 +425,8 @@ func convertEvent(raw rawEvent) (Event, bool) {
 	return Event{}, false
 }
 
-// convertRef は参照元を Ref にする。PR / issue 以外（権限不足で中身が空のノードなど）は nil を返す。
+// convertRef turns a referencing item into a Ref. For anything other than a PR / issue (such as a
+// node that is empty due to insufficient permission), it returns nil.
 func convertRef(raw *rawRef) *Ref {
 	if raw == nil {
 		return nil
@@ -436,8 +456,9 @@ func reviewEventType(raw rawEvent) EventType {
 	return EventReviewed
 }
 
-// isReplyOnly は、本文が無く、コメントがすべて既存スレッドへの返信のレビューかを返す。
-// 新しいスレッドや本文を含むレビューは GitHub の画面でもレビューとして出るため、返信として扱わない。
+// isReplyOnly reports whether a review has no body and all of its comments are replies to
+// existing threads. A review with a new thread or a body also appears as a review on GitHub's
+// pages, so it is not treated as a reply.
 func isReplyOnly(raw rawEvent) bool {
 	c := raw.Comments
 	if raw.Body != "" || c == nil || c.TotalCount == 0 || c.TotalCount > len(c.Nodes) {
@@ -450,15 +471,17 @@ func actorEvent(t EventType, raw rawEvent) Event {
 	return Event{ID: raw.ID, Type: t, Actor: loginOrGhost(raw.Actor), IsActorBot: raw.Actor.isBot(), At: raw.CreatedAt}
 }
 
-// isBotCommitAuthor はコミットの行った人が bot かを返す。
-// __typename で見分けないのは、コミットの author.user が User 型に限られ、bot のコミットでは null になって
-// git の author 名（dependabot[bot] など）が残るため。author 名は自由に付けられるが、[bot] で終わる人はまずいない。
+// isBotCommitAuthor reports whether the actor of a commit is a bot.
+// It does not tell them apart by __typename because a commit's author.user is limited to the User
+// type, so for a bot's commit it is null and only the git author name (such as dependabot[bot])
+// remains. Anyone can set any author name, but hardly any person has one ending in [bot].
 func isBotCommitAuthor(actor string) bool {
 	return strings.HasSuffix(actor, "[bot]")
 }
 
-// commitActor は GitHub ユーザーに紐づかないコミット（メールアドレスが未登録など）でも
-// 誰のコミットか分かるよう、login が無ければ git の author 名を使う。
+// commitActor uses the git author name when there is no login, so that it is clear whose commit
+// it is even if the commit is not linked to a GitHub user (for example, the email address is not
+// registered).
 func commitActor(raw rawEvent) string {
 	a := raw.Commit.Author
 	if a == nil {
@@ -471,7 +494,7 @@ func loginOrGhost(a *rawActor) string {
 	return cmp.Or(loginOf(a), ghostLogin)
 }
 
-// loginOf は a の login を返す。a が nil なら空文字列。
+// loginOf returns the login of a, or an empty string if a is nil.
 func loginOf(a *rawActor) string {
 	if a == nil {
 		return ""
@@ -479,9 +502,11 @@ func loginOf(a *rawActor) string {
 	return a.Login
 }
 
-// stripControl は C0 / C1 制御文字と DEL を除く。描画側ではなく取り込む段階で除くのは、
-// TUI と -dump の出力先ごとに除き漏れが出ないようにするため。
-// タブと改行は除かずに半角スペースへ置き換える。除くと前後の語がつながってしまう。
+// stripControl removes C0 / C1 control characters and DEL. They are removed when the data is
+// read in rather than when it is rendered, so that none slip through in either output, the TUI
+// or -dump.
+// Tabs and newlines are replaced with a space instead of being removed. Removing them would join
+// the words on either side.
 func stripControl(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {

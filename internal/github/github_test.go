@@ -19,14 +19,15 @@ import (
 	"github.com/cli/go-gh/v2/pkg/api"
 )
 
-// graphQLRequest は GraphQL の要求の本文。
+// graphQLRequest is the body of a GraphQL request.
 type graphQLRequest struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables"`
 }
 
-// fakeAPI は GitHub の代わりに GraphQL と REST の要求に答える。
-// rest は GraphQL 以外の要求の、パスとクエリ文字列（/repos/o/r/activity?... など）を受け取る。
+// fakeAPI answers GraphQL and REST requests in place of GitHub.
+// rest receives the path and query string (such as /repos/o/r/activity?...) of non-GraphQL
+// requests.
 type fakeAPI struct {
 	graphQL func(req graphQLRequest) (status int, body string)
 	rest    func(requestURI string) (status int, body string)
@@ -50,18 +51,19 @@ func (f fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(body))
 }
 
-// respondGraphQL は、どの GraphQL の要求にも body を返す fakeAPI を作る。
+// respondGraphQL creates a fakeAPI that returns body for every GraphQL request.
 func respondGraphQL(body string) fakeAPI {
 	return fakeAPI{graphQL: func(graphQLRequest) (int, string) { return http.StatusOK, body }}
 }
 
-// newTestClient は、GitHub の代わりに handler へ要求を送る Client を作る。
+// newTestClient creates a Client that sends requests to handler instead of GitHub.
 func newTestClient(t *testing.T, handler http.Handler) *Client {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	// api_host などを、テストを動かす人の gh の設定から読まないようにする。go-gh は設定を
-	// プロセスで最初の 1 回だけ読むため、gh の設定に触れうるテストはどれも先に空のディレクトリへ向ける。
+	// Keep api_host and the like from being read from the gh config of whoever runs the tests.
+	// go-gh reads the config only once per process, so every test that may touch the gh config
+	// points it at an empty directory first.
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	client, err := newClient(api.ClientOptions{
 		Host:         "github.com",
@@ -75,7 +77,7 @@ func newTestClient(t *testing.T, handler http.Handler) *Client {
 	return client
 }
 
-// toServer は、api.github.com への要求の宛先を httptest のサーバーに書き換える。
+// toServer rewrites the destination of requests to api.github.com to the httptest server.
 type toServer struct{ server *httptest.Server }
 
 func (s toServer) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -88,8 +90,9 @@ func (s toServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	return s.server.Client().Transport.RoundTrip(req)
 }
 
-// isolateGHAuth は、テストを動かす人の gh の設定とログインを NewClient から見えなくする。
-// gh を PATH から外すのは、keyring のトークンを読む gh auth token を実行させないため。
+// isolateGHAuth hides the gh config and login of whoever runs the tests from NewClient.
+// gh is removed from PATH so that gh auth token, which reads the token from the keyring, is not
+// run.
 func isolateGHAuth(t *testing.T) {
 	t.Helper()
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
@@ -110,7 +113,7 @@ func TestNewClient_UsesGHToken(t *testing.T) {
 func TestNewClient_FailsWithoutTokenForGHHost(t *testing.T) {
 	isolateGHAuth(t)
 	t.Setenv("GH_HOST", "ghe.example.com")
-	// GH_TOKEN は github.com 用で、GitHub Enterprise Server には使われない。
+	// GH_TOKEN is for github.com and is not used for GitHub Enterprise Server.
 	t.Setenv("GH_TOKEN", "test-token")
 	_, err := NewClient(false)
 	if err == nil || !strings.Contains(err.Error(), "ghe.example.com") || !strings.Contains(err.Error(), "gh auth login") {
@@ -127,7 +130,7 @@ func TestNewClient_UsesEnterpriseTokenForGHHost(t *testing.T) {
 	}
 }
 
-// searchWithResponse は、検索に body を返す GitHub に対して Search を実行する。
+// searchWithResponse runs Search against a GitHub that returns body for searches.
 func searchWithResponse(t *testing.T, body string) (SearchResult, error) {
 	t.Helper()
 	return newTestClient(t, respondGraphQL(body)).Search(context.Background(), time.Now())
@@ -201,7 +204,7 @@ func TestParseResponse_SetsEventIDsWithCommitOID(t *testing.T) {
 	for _, ev := range got.Items[0].Events {
 		ids = append(ids, ev.ID)
 	}
-	// コミットは PullRequestCommit の node id ではなく oid
+	// A commit uses its oid, not the node id of the PullRequestCommit
 	if got, want := strings.Join(ids, " "), "IC_1 abc123 PRR_1 CE_1"; got != want {
 		t.Errorf("event IDs = %s, want %s", got, want)
 	}
@@ -236,13 +239,13 @@ func TestParseResponse_ConvertsEventsInTimeOrder(t *testing.T) {
 		typ   EventType
 		actor string
 	}{
-		{EventCommented, ghostLogin}, // author が null（削除済みアカウント）
-		{EventApproved, "alice"},     // createdAt ではなく submittedAt の 02:30 で並ぶ
-		{EventCommitted, "Bob B"},    // GitHub ユーザーに紐づかないコミットは author 名
-		{EventReplied, "dave"},       // 本文が無く、既存スレッドへの返信だけのレビュー
-		// PENDING のレビューは含まれない
-		{EventReviewed, "erin"},  // 返信と新しいスレッドを含むレビュー
-		{EventReviewed, "frank"}, // 本文のあるレビュー
+		{EventCommented, ghostLogin}, // author is null (deleted account)
+		{EventApproved, "alice"},     // ordered by submittedAt 02:30, not createdAt
+		{EventCommitted, "Bob B"},    // a commit not linked to a GitHub user uses the author name
+		{EventReplied, "dave"},       // a review with no body, only replies to existing threads
+		// PENDING reviews are not included
+		{EventReviewed, "erin"},  // a review with replies and a new thread
+		{EventReviewed, "frank"}, // a review with a body
 	}
 	if len(events) != len(want) {
 		t.Fatalf("len(Events) = %d, want %d: %+v", len(events), len(want), events)
@@ -260,7 +263,8 @@ func TestParseResponse_ConvertsEventsInTimeOrder(t *testing.T) {
 }
 
 func TestParseResponse_DropsClosedRecordedWithMerge(t *testing.T) {
-	// マージに伴う closed が merged より先に並ぶ応答。マージ前に閉じて開き直した回の closed は残す。
+	// A response where the closed that comes with the merge is listed before merged. The closed
+	// from the time the PR was closed and reopened before the merge is kept.
 	const body = `{
   "data": {
     "viewer": {"login": "me"},
@@ -312,8 +316,8 @@ func TestParseResponse_StripsControlCharacters(t *testing.T) {
     "reviewedBy": {"issueCount": 0, "nodes": []}
   }
 }`
-	// go-gh は応答の文字列の制御文字の多くを ^[ のような表記に置き換えるため、
-	// stripControl が除くかを確かめるには、Client を通さずに応答を読む。
+	// go-gh replaces many control characters in response strings with notation like ^[, so to
+	// check that stripControl removes them, the response is read without going through Client.
 	var resp struct{ Data firstPages }
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
 		t.Fatal(err)
@@ -330,9 +334,9 @@ func TestParseResponse_StripsControlCharacters(t *testing.T) {
 		actor  string
 		target string
 	}{
-		{"Bob[2J B  ", ""},      // git の author 名
-		{"carol", "team[31m-a"}, // チームへのレビュー依頼
-		{"carol", "dave"},       // アサイン先の login
+		{"Bob[2J B  ", ""},      // git author name
+		{"carol", "team[31m-a"}, // review request to a team
+		{"carol", "dave"},       // login of the assignee
 	}
 	if len(item.Events) != len(want) {
 		t.Fatalf("len(Events) = %d, want %d: %+v", len(item.Events), len(want), item.Events)
@@ -351,7 +355,8 @@ func TestParseResponse_ReturnsGraphQLErrors(t *testing.T) {
 	}
 }
 
-// partialResponse は、権限の無い PR が null のノードになり、そのエラーが errors に載った応答。
+// partialResponse is a response where PRs without permission became null nodes and their errors
+// are listed in errors.
 const partialResponse = `{
   "data": {
     "viewer": {"login": "me"},
@@ -397,8 +402,8 @@ func TestClientSearch_ReturnsHTTPError(t *testing.T) {
 	}
 }
 
-// stallingAPI は、応答の途中まで、または応答をまったく返さないまま、要求が打ち切られるまで待つ。
-// テストの終わりには release を閉じて、残った要求を終わらせる。
+// stallingAPI waits until the request is canceled, after returning part of the response or none
+// of it. At the end of the test, release is closed to finish the remaining requests.
 type stallingAPI struct {
 	sendPartialBody bool
 	release         chan struct{}
@@ -421,7 +426,7 @@ func TestClientSearch_ReturnsTimedOutErrorWhenResponseStalls(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stalling := stallingAPI{sendPartialBody: sendPartialBody, release: make(chan struct{})}
 			client := newTestClient(t, stalling)
-			// server.Close は処理中の要求を待つため、それより先に release を閉じる。
+			// server.Close waits for in-flight requests, so close release before it.
 			t.Cleanup(func() { close(stalling.release) })
 
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -474,7 +479,8 @@ func TestSearchQueries_AddsSinceToEachCondition(t *testing.T) {
 	}
 }
 
-// comments は親のノード数の分だけ取得回数としてコストに数えられるため、reviews の下でだけ取る。
+// comments counts toward the query cost as one fetch per parent node, so it is fetched only under
+// reviews.
 func TestSearchQuery_FetchesCommentsOnlyInReviewFragment(t *testing.T) {
 	foundInReview := false
 	for _, part := range strings.Split("\n"+searchFragments, "\nfragment ") {
@@ -492,8 +498,8 @@ func TestSearchQuery_FetchesCommentsOnlyInReviewFragment(t *testing.T) {
 	}
 }
 
-// 開いている issue を PR から参照すると、GitHub は updatedAt を進めて CrossReferencedEvent だけを記録する。
-// 取らないと、その更新が "updated -" として出る。
+// When a PR references an open issue, GitHub advances updatedAt and records only a
+// CrossReferencedEvent. Without fetching it, that update shows up as "updated -".
 func TestSearchQuery_FetchesCrossReferencesOfPullRequestsAndIssues(t *testing.T) {
 	itemTypes := regexp.MustCompile(`itemTypes: \[[^\]]*\]`).FindAllString(searchFragments, -1)
 	if len(itemTypes) != 2 {
@@ -509,7 +515,7 @@ func TestSearchQuery_FetchesCrossReferencesOfPullRequestsAndIssues(t *testing.T)
 	}
 }
 
-// go-gh は operationName を送らないため、送る文書の操作は 1 つでなければならない。
+// go-gh does not send operationName, so each document sent must contain exactly one operation.
 func TestQueries_HaveOneOperationEach(t *testing.T) {
 	for name, query := range map[string]string{"firstPages": firstPagesQuery, "nextPage": nextPageQuery, "openPullRequests": openPullRequestsOperation} {
 		if got := strings.Count("\n"+query, "\nquery "); got != 1 {
@@ -605,7 +611,7 @@ func TestClientSearch_DoesNotFetchOpenPullRequests(t *testing.T) {
 	}
 }
 
-// emptyOpenPullRequestsResponse は、open な PR が 1 件も無いときの一覧の応答。
+// emptyOpenPullRequestsResponse is the list response when there are no open PRs.
 const emptyOpenPullRequestsResponse = `{"data": {"viewer": {"login": "me"}, "search": {"issueCount": 0, "nodes": []}}}`
 
 func TestClientOpenPullRequests_PassesQueryVariables(t *testing.T) {
@@ -680,7 +686,8 @@ func TestClientOpenPullRequests_CountsUnreadableNodes(t *testing.T) {
 }
 
 func TestClientOpenPullRequests_ReportsUnsupportedSearchType(t *testing.T) {
-	// GitHub が type に知らない値を受けたときの応答（github.com に無い値を送って確かめた形）
+	// The response when GitHub receives an unknown value for type (the shape confirmed by sending a
+	// value github.com does not have)
 	client := newTestClient(t, respondGraphQL(`{"errors": [{"path": ["query", "search", "type"],
 	  "extensions": {"code": "argumentLiteralsIncompatible", "typeName": "Field", "argumentName": "type"},
 	  "message": "Argument 'type' on Field 'search' has an invalid value (ISSUE_ADVANCED). Expected type 'SearchType!'."}]}`))
@@ -703,7 +710,8 @@ func TestClientOpenPullRequests_OtherErrorsAreNotUnsupported(t *testing.T) {
 	}
 }
 
-// openPullRequestNode は、自分との関係を表す項目だけを与えた open な PR の応答のノードを作る。
+// openPullRequestNode creates a response node for an open PR given only the fields describing the
+// viewer's relationship to it.
 func openPullRequestNode(t *testing.T, relation string) rawOpenPullRequest {
 	t.Helper()
 	var raw rawOpenPullRequest
@@ -822,7 +830,7 @@ func TestParseResponse_TreatsNullSearchAsEmpty(t *testing.T) {
 	}
 }
 
-// issueNodes は o/r の issue を、番号 first から n 件並べた検索結果のノードを作る。
+// issueNodes creates search result nodes for n issues in o/r, numbered from first.
 func issueNodes(first, n int) string {
 	nodes := make([]string, n)
 	for i := range nodes {
@@ -832,11 +840,12 @@ func issueNodes(first, n int) string {
 	return strings.Join(nodes, ",")
 }
 
-// pagingGitHub は、authored だけが issueCount 件ヒットする検索に、1 ページ searchPageSize 件ずつ答える。
-// nextPage の要求の変数を記録し、nextPageStatus が 200 以外ならそのステータスで失敗する。
+// pagingGitHub answers a search in which only authored has issueCount hits, searchPageSize items
+// per page. It records the variables of nextPage requests, and if nextPageStatus is not 200, it
+// fails with that status.
 type pagingGitHub struct {
 	issueCount     int
-	nextPageStatus int // 0 なら 200
+	nextPageStatus int // 0 means 200
 
 	nextPageCalls []map[string]any
 }
@@ -878,7 +887,7 @@ func TestClientSearch_FetchesNextPagesOnlyWhenHitsExceedFirstPage(t *testing.T) 
 		{issueCount: searchPageSize, wantNextPages: 0, wantItems: searchPageSize},
 		{issueCount: searchPageSize + 1, wantNextPages: 1, wantItems: searchPageSize + 1},
 		{issueCount: MaxSearchHits, wantNextPages: maxSearchPages - 1, wantItems: MaxSearchHits},
-		// 上限を超えた分は取らず、Truncated で知らせる
+		// Hits beyond the limit are not fetched and are reported via Truncated
 		{issueCount: MaxSearchHits + 1, wantNextPages: maxSearchPages - 1, wantItems: MaxSearchHits, wantTruncated: true},
 	} {
 		gh := &pagingGitHub{issueCount: tc.issueCount}

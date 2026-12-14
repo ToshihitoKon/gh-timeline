@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// prNode は、01:00 台に作られたコミット c1〜c3 を持つ PR の検索結果のノードを作る。
-// earlierEvents は、コミットより前に並べる timelineItems のノード。
+// prNode creates a search result node for a PR with commits c1 to c3, made between 01:00 and
+// 01:59. earlierEvents are timelineItems nodes placed before the commits.
 func prNode(number int, updatedAt, headRepo, headRef string, earlierEvents ...string) string {
 	events := slices.Concat(earlierEvents, []string{
 		`{"__typename": "PullRequestCommit", "commit": {"oid": "c1", "committedDate": "2026-11-20T01:00:00Z", "author": {"user": {"login": "me"}}}}`,
@@ -27,7 +27,7 @@ func prNode(number int, updatedAt, headRepo, headRef string, earlierEvents ...st
 	     "reviews": {"nodes": []}}`, number, number, number, updatedAt, headRef, headRepo, strings.Join(events, ",\n"))
 }
 
-// authoredResponse は、authored の検索だけが nodes にヒットした検索の応答を作る。
+// authoredResponse creates a search response in which only the authored search hit nodes.
 func authoredResponse(nodes ...string) string {
 	return fmt.Sprintf(`{"data": {
 	  "viewer": {"login": "me"},
@@ -38,26 +38,29 @@ func authoredResponse(nodes ...string) string {
 	}}`, len(nodes), strings.Join(nodes, ","))
 }
 
-// pushedPRResponse は、fork のブランチから出した PR 1 件の検索結果を返す。PR はコミット 3 件と、
-// それより前の 02:00 のコメント 1 件を持つ。テストでは updatedAt を push の時刻（03:00 など）にする。
+// pushedPRResponse returns a search result with one PR opened from a branch of a fork. The PR has
+// 3 commits and one comment at 02:00 placed before them. Tests set updatedAt to the push time
+// (such as 03:00).
 func pushedPRResponse(updatedAt string) string {
 	comment := `{"__typename": "IssueComment", "createdAt": "2026-11-20T02:00:00Z", "author": {"login": "alice"}}`
 	return authoredResponse(prNode(1, updatedAt, "fork/r", "feature/x", comment))
 }
 
-// activity API は新しい順に返す。c1 と c2 は 02:30 の push、c3 は 02:59 の push に含まれる。
+// The activity API returns newest first. c1 and c2 are in the 02:30 push, and c3 is in the 02:59
+// push.
 const pushActivityResponse = `[
   {"after": "c3", "timestamp": "2026-11-20T02:59:00Z", "activity_type": "push"},
   {"after": "c2", "timestamp": "2026-11-20T02:30:00Z", "activity_type": "push"},
   {"after": "c0", "timestamp": "2026-11-20T00:00:00Z", "activity_type": "branch_creation"}
 ]`
 
-// fakeGitHub は検索に searchResponse を、activity API に activityResponse を返し、
-// activity API の要求を記録する。activity API は PR ごとに別の goroutine から呼ばれるため、記録は mu で守る。
+// fakeGitHub returns searchResponse for searches and activityResponse for the activity API, and
+// records activity API requests. The activity API is called from a separate goroutine per PR, so
+// the records are guarded by mu.
 type fakeGitHub struct {
 	searchResponse   string
 	activityResponse string
-	activityStatus   int // 0 なら 200
+	activityStatus   int // 0 means 200
 
 	mu            sync.Mutex
 	activityCalls []string
@@ -95,7 +98,7 @@ func TestClientSearch_RetimesCommitsToPushTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// fork からの PR では、push は fork 側のリポジトリに記録される。
+	// For a PR from a fork, pushes are recorded in the fork's repository.
 	want := "/repos/fork/r/activity?per_page=30&ref=refs%2Fheads%2Ffeature%2Fx"
 	if len(gh.activityCalls) != 1 || gh.activityCalls[0] != want {
 		t.Errorf("activity calls = %v, want [%s]", gh.activityCalls, want)
@@ -109,7 +112,7 @@ func TestClientSearch_RetimesCommitsToPushTime(t *testing.T) {
 }
 
 func TestClientSearch_TimesCommitsOfBranchCreationByThatPush(t *testing.T) {
-	// git push -u で c1 と c2 を push してブランチを作り、あとから c3 だけを push した。
+	// c1 and c2 were pushed with git push -u, creating the branch, and c3 alone was pushed later.
 	activity := `[
 	  {"after": "c3", "timestamp": "2026-11-20T02:59:00Z", "activity_type": "push"},
 	  {"after": "c2", "timestamp": "2026-11-20T02:30:00Z", "activity_type": "branch_creation"}
@@ -125,8 +128,8 @@ func TestClientSearch_TimesCommitsOfBranchCreationByThatPush(t *testing.T) {
 }
 
 func TestClientSearch_SkipsPushWhoseHeadIsNotInPR(t *testing.T) {
-	// 02:45 の push の head は、その後の force push で PR から消えたコミット。
-	// この push にはコミットを割り当てず、c2 は c3 と同じ 02:59 の push に含まれたとみなす。
+	// The head of the 02:45 push is a commit that a later force push removed from the PR.
+	// No commits are assigned to this push, and c2 is regarded as part of the same 02:59 push as c3.
 	activity := `[
 	  {"after": "c3", "timestamp": "2026-11-20T02:59:00Z", "activity_type": "force_push"},
 	  {"after": "gone", "timestamp": "2026-11-20T02:45:00Z", "activity_type": "push"},
@@ -143,7 +146,7 @@ func TestClientSearch_SkipsPushWhoseHeadIsNotInPR(t *testing.T) {
 }
 
 func TestClientSearch_RetimesFirstSeenPREvenWhenACommentFollowsThePush(t *testing.T) {
-	// CI のボットが push の直後にコメントし、updatedAt がコメントの時刻になった。
+	// A CI bot commented right after the push, so updatedAt became the time of the comment.
 	response := strings.Replace(pushedPRResponse("2026-11-20T03:00:00Z"), `"createdAt": "2026-11-20T02:00:00Z"`, `"createdAt": "2026-11-20T03:00:00Z"`, 1)
 	gh := &fakeGitHub{searchResponse: response, activityResponse: pushActivityResponse}
 	got, err := newTestClient(t, gh.handler()).Search(context.Background(), time.Now())
@@ -155,7 +158,8 @@ func TestClientSearch_RetimesFirstSeenPREvenWhenACommentFollowsThePush(t *testin
 	}
 }
 
-// pushTimeUnknownCommits は、push の時刻に置き換えられなかったコミットの ID を返す。
+// pushTimeUnknownCommits returns the IDs of commits whose times could not be replaced with push
+// times.
 func pushTimeUnknownCommits(item Item) []string {
 	var ids []string
 	for _, ev := range item.Events {
@@ -190,7 +194,7 @@ func TestClientSearch_RetimesCommitPushedLaterToShownPR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// PR を表示した後の 03:30 に、01:30 に手元でコミットしておいた c4 を push した。
+	// At 03:30, after the PR was shown, c4, committed locally at 01:30, was pushed.
 	c3 := `"oid": "c3", "committedDate": "2026-11-20T01:20:00Z", "author": {"user": {"login": "me"}}}}`
 	c4 := `, {"__typename": "PullRequestCommit", "commit": {"oid": "c4", "committedDate": "2026-11-20T01:30:00Z", "author": {"user": {"login": "me"}}}}`
 	gh.searchResponse = strings.Replace(pushedPRResponse("2026-11-20T03:30:00Z"), c3, c3+c4, 1)
@@ -224,7 +228,7 @@ func TestClientSearch_ReportsAndMarksCommitsWhenActivityFails(t *testing.T) {
 		t.Errorf("commits with unknown push time = %v, want %v", got, want)
 	}
 
-	// 失敗した結果はキャッシュせず、次の検索で取り直す。
+	// A failed result is not cached and is fetched again on the next search.
 	gh.activityStatus, gh.activityResponse = http.StatusOK, pushActivityResponse
 	got, err = client.Search(context.Background(), time.Now())
 	if err != nil {
@@ -242,7 +246,7 @@ func TestClientSearch_ReportsAndMarksCommitsWhenActivityFails(t *testing.T) {
 }
 
 func TestClientSearch_RefetchesWhileNewestCommitIsMissingFromActivity(t *testing.T) {
-	// c3 の push が、まだ activity API に反映されていない。
+	// The push of c3 is not reflected in the activity API yet.
 	activity := `[{"after": "c2", "timestamp": "2026-11-20T02:30:00Z", "activity_type": "branch_creation"}]`
 	gh := &fakeGitHub{searchResponse: pushedPRResponse("2026-11-20T03:00:00Z"), activityResponse: activity}
 	client := newTestClient(t, gh.handler())
@@ -268,7 +272,8 @@ func TestClientSearch_RefetchesWhileNewestCommitIsMissingFromActivity(t *testing
 	}
 }
 
-// prsResponse は、同じリポジトリの別々のブランチから出した PR を n 件返す検索結果を作る。
+// prsResponse creates a search result returning n PRs opened from separate branches of the same
+// repository.
 func prsResponse(n int) string {
 	nodes := make([]string, n)
 	for i := range nodes {
@@ -283,7 +288,7 @@ func TestClientSearch_FetchesPushesOfEachNewPR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 呼び出しは並列に行われ、順序は決まらない。
+	// The calls run in parallel, so their order is not fixed.
 	slices.Sort(gh.activityCalls)
 	want := []string{
 		"/repos/o/r/activity?per_page=30&ref=refs%2Fheads%2Ffeature%2F1",
@@ -300,8 +305,9 @@ func TestClientSearch_FetchesPushesOfEachNewPR(t *testing.T) {
 	}
 }
 
-// blockingGitHub は activity API の要求を release が閉じられるまで止め、同時に進行中だった要求の最大数を記録する。
-// 進行中の要求が pushFetchConcurrency に達したら reachedLimit を閉じる。
+// blockingGitHub holds activity API requests until release is closed, and records the maximum
+// number of requests in flight at the same time. When the requests in flight reach
+// pushFetchConcurrency, it closes reachedLimit.
 type blockingGitHub struct {
 	searchResponse string
 	release        chan struct{}
@@ -350,7 +356,8 @@ func TestClientSearch_FetchesPushesInParallelUpToLimit(t *testing.T) {
 	numPRs := pushFetchConcurrency*2 + 1
 	gh := newBlockingGitHub(prsResponse(numPRs))
 	client := newTestClient(t, gh.handler())
-	// server.Close は処理中の要求を待つため、途中で失敗したときもそれより先に要求を終わらせる。
+	// server.Close waits for in-flight requests, so finish the requests before it, even when the
+	// test fails partway through.
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(gh.release) }) }
 	t.Cleanup(release)

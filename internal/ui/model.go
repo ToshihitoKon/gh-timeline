@@ -1,4 +1,4 @@
-// Package ui は bubbletea を使った TUI 表示と、-dump と共通の更新の描画を提供する。
+// Package ui provides the TUI built on bubbletea and the rendering of updates shared with -dump.
 package ui
 
 import (
@@ -18,10 +18,11 @@ import (
 	"github.com/ToshihitoKon/gh-timeline/internal/timeline"
 )
 
-// spinnerFrameInterval はスピナーの 1 フレームあたりの時間（cc-dashboard と同じ 3fps）。
+// spinnerFrameInterval is the duration of one spinner frame (3fps, the same as cc-dashboard).
 const spinnerFrameInterval = time.Second / 3
 
-// chromeLines は viewport 以外に使う行数（タイトルと状態の行・タブの行・フッタ）。
+// chromeLines is the number of lines used outside the viewport (the title and status line, the
+// tab line, and the footer).
 const chromeLines = 3
 
 type tab int
@@ -45,26 +46,29 @@ type openPullRequestsFetchedMsg struct {
 	err       error
 }
 
-// Fetcher はタイムラインと open な PR の一覧を取得する。テストで差し替える。
+// Fetcher fetches the timeline and the list of open PRs. Tests replace it.
 type Fetcher interface {
 	timeline.Fetcher
 	OpenPullRequests(ctx context.Context) (*github.OpenPullRequests, error)
 }
 
-// openPullRequestsState は open な PR の一覧のタブの状態。
+// openPullRequestsState is the state of the open PR list tab.
 type openPullRequestsState struct {
-	// prs は直近に取得できた一覧で、一度も取得できていなければ nil。取得に失敗した回は前回のものを残す。
+	// prs is the most recently fetched list, or nil if it has never been fetched. A failed round
+	// keeps the previous one.
 	prs       *github.OpenPullRequests
-	checkedAt time.Time // prs を取得した回の開始時刻
-	// lastTriedAt は直近の取得の開始時刻で、lastErr はその回のエラー（成功していれば nil）。
+	checkedAt time.Time // start time of the round that fetched prs
+	// lastTriedAt is the start time of the most recent fetch, and lastErr is that round's error
+	// (nil if it succeeded).
 	lastTriedAt time.Time
 	lastErr     error
 	isFetching  bool
-	// isStale は、裏のタブにある間に端末の幅が変わり、表示する前に描き直す必要があることを示す。
+	// isStale indicates that the terminal width changed while the tab was in the background, so
+	// it must be redrawn before it is shown.
 	isStale bool
 }
 
-// Model は TUI 全体の状態。
+// Model is the state of the whole TUI.
 type Model struct {
 	fetcher  Fetcher
 	tracker  *timeline.Tracker
@@ -73,17 +77,20 @@ type Model struct {
 
 	viewer  string
 	batches []timeline.Batch
-	// lastCheckedAt は直近に成功した取得の開始時刻で、ゼロなら取得に一度も成功していない。
+	// lastCheckedAt is the start time of the most recent successful fetch; zero means no fetch has
+	// succeeded yet.
 	lastCheckedAt time.Time
 	nextPollAt    time.Time
 	lastErr       error
-	// missingResultsWarning と truncatedWarning は直近に成功した取得の警告で、無ければ空文字列。
+	// missingResultsWarning and truncatedWarning are the warnings of the most recent successful
+	// fetch, or empty strings if there are none.
 	missingResultsWarning string
 	truncatedWarning      string
 	isFetching            bool
 
-	// readBatchCount は batches の古い側から何件を既読にしたか。既読にする操作は
-	// 「表示中の最新まで」の一種類だけなので、Batch ごとに既読かどうかを持たずに済む。
+	// readBatchCount is how many batches, counted from the oldest, have been marked as read. The
+	// only mark-as-read action is "up to the newest shown", so there is no need to keep a read flag
+	// per Batch.
 	readBatchCount int
 
 	renderCache batchRenderCache
@@ -92,20 +99,23 @@ type Model struct {
 
 	activeTab tab
 
-	// pollSeq は予約中のポーリングを識別する番号。予約し直すと、それ以前に予約した tick を無効にする。
-	// r キーで取得するときに番号を進めないのは、取得中に届いた tick は isFetching で、
-	// 取得後に届いた tick は取得後の予約し直しで捨てられるため。
+	// pollSeq identifies the scheduled poll. Rescheduling invalidates ticks scheduled before it.
+	// Fetching with the r key does not advance it, because ticks that arrive during the fetch are
+	// dropped by isFetching, and ticks that arrive after it are dropped by the rescheduling after
+	// the fetch.
 	pollSeq int
 
-	// viewport をタブごとに持つ。1 つの viewport でタブごとのスクロール位置だけを覚えないのは、
-	// 一覧を表示している間にタイムラインの先頭へ Batch が足されると、覚えた位置がずれるため。
+	// Each tab has its own viewport. A single viewport that only remembers each tab's scroll
+	// position is not used, because Batches added to the top of the timeline while the list is
+	// shown would shift the remembered position.
 	timelineView         viewport.Model
 	openPullRequestsView viewport.Model
 	spinner              spinner.Model
-	ready                bool // 最初の WindowSizeMsg を受け取るまで viewport は使えない
+	ready                bool // the viewports are unusable until the first WindowSizeMsg arrives
 }
 
-// NewModel は Model を作る。showURL が true なら PR / issue の見出し行の次に URL の行を出す。
+// NewModel creates a Model. If showURL is true, a URL line is shown after each PR / issue header
+// line.
 func NewModel(fetcher Fetcher, tracker *timeline.Tracker, interval time.Duration, showURL bool) Model {
 	sp := spinner.New(spinner.WithSpinner(spinner.Spinner{Frames: spinner.Dot.Frames, FPS: spinnerFrameInterval}))
 	return Model{fetcher: fetcher, tracker: tracker, interval: interval, showURL: showURL, spinner: sp}
@@ -115,10 +125,12 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(func() tea.Msg { return pollTickMsg{seq: 0} }, m.spinner.Tick)
 }
 
-// startFetch はタイムラインの検索と open な PR の一覧の取得を開始する。検索範囲は tracker から開始時点で決め、
-// Apply まで含めて tracker を触るのは Update（メインの goroutine）の中だけにする。
+// startFetch starts the timeline search and the fetch of the open PR list. The search range is
+// determined from tracker at the start, and tracker, including Apply, is touched only inside
+// Update (the main goroutine).
 //
-// 2 つを 1 つの Cmd で待ち合わせないのは、一覧の取得が遅いときや失敗したときに、タイムラインまで待たせないため。
+// The two are not awaited together in one Cmd, so that a slow or failed list fetch does not hold
+// up the timeline.
 func (m *Model) startFetch(now time.Time) tea.Cmd {
 	m.isFetching = true
 	poll := m.tracker.StartPoll(now)
@@ -130,11 +142,12 @@ func (m *Model) startFetch(now time.Time) tea.Cmd {
 	return tea.Batch(fetchTimeline, m.startOpenPullRequestsFetch(now))
 }
 
-// startOpenPullRequestsFetch は一覧の取得を開始する。取得しないときは nil を返す。
+// startOpenPullRequestsFetch starts fetching the list. It returns nil when it does not fetch.
 //
-// 前回の取得がまだ終わっていなければ重ねない。r キーでの取得は、タイムラインの取得が終われば
-// 一覧の取得中にも始められるため。GitHub が一覧の検索を受け付けないと分かった後は、取り直しても
-// 変わらないため取りに行かない。
+// It does not overlap a previous fetch that has not finished yet, because a fetch with the r key
+// can start while the list is still being fetched, once the timeline fetch has finished. Once
+// GitHub is known not to accept the list search, it does not fetch, because refetching would not
+// change anything.
 func (m *Model) startOpenPullRequestsFetch(now time.Time) tea.Cmd {
 	if m.openPullRequests.isFetching || errors.Is(m.openPullRequests.lastErr, github.ErrOpenPullRequestsUnsupported) {
 		return nil
@@ -149,9 +162,9 @@ func (m *Model) startOpenPullRequestsFetch(now time.Time) tea.Cmd {
 	}
 }
 
-// scheduleNextPoll は次のポーリングを予約する。固定周期の tick ではなく、
-// 直前の取得が終わってから次を予約する自己クロック方式にして、
-// 取得が長引いてもポーリングが積み上がらないようにしている。
+// scheduleNextPoll schedules the next poll. Instead of a fixed-period tick, it is self-clocked,
+// scheduling the next poll after the previous fetch finishes, so that polls do not pile up when a
+// fetch takes long.
 func (m *Model) scheduleNextPoll(now time.Time) tea.Cmd {
 	m.pollSeq++
 	seq := m.pollSeq
@@ -159,9 +172,9 @@ func (m *Model) scheduleNextPoll(now time.Time) tea.Cmd {
 	return tea.Tick(m.interval, func(time.Time) tea.Msg { return pollTickMsg{seq: seq} })
 }
 
-// Update の中では、m を書き換えるメソッド（startFetch、scheduleNextPoll）を
-// return m, m.startFetch(...) のように m と同じ文で呼ばない。
-// 戻り値の m を読むのがメソッド呼び出しの前か後かは Go の仕様で決まっていない。
+// Inside Update, methods that modify m (startFetch, scheduleNextPoll) are not called in the same
+// statement as m, as in return m, m.startFetch(...).
+// The Go spec does not define whether the returned m is read before or after the method call.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -177,8 +190,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.refreshTimeline()
-		// 裏にある一覧は表示するときに描く。一覧には、タイムラインのような幅によらない描画のキャッシュが無く、
-		// ドラッグでのリサイズのように続けて届くと、見ていない一覧を毎回丸ごと描き直すことになるため。
+		// A list in the background is drawn when it is shown. The list has no width-independent
+		// render cache like the timeline's, so when these messages arrive in a stream, as when
+		// resizing by dragging, the unseen list would be redrawn in full every time.
 		if m.activeTab == tabOpenPullRequests {
 			m.refreshOpenPullRequests()
 		} else {
@@ -207,8 +221,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case " ":
-			// viewport の既定ではスペースが 1 画面下へのスクロールに割り当たっているため、
-			// 一覧のタブでも viewport に渡さずここで止める。
+			// The viewport binds space to scrolling down one page by default, so stop it here
+			// without passing it to the viewport, even on the list tab.
 			if m.activeTab == tabTimeline {
 				m.readBatchCount = len(m.batches)
 				m.refreshTimeline()
@@ -242,8 +256,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewer = msg.result.Viewer
 			m.missingResultsWarning = timeline.MissingResultsWarning(msg.result)
 			m.truncatedWarning = timeline.TruncatedWarning(msg.result)
-			// 部分的な結果でも検索範囲を進める。SAML SSO のように毎回同じ PR / issue が取れない場合、
-			// 範囲を止めると広がり続け、やがて検索の上限件数に達するため。
+			// Advance the search range even on partial results. When the same PRs / issues fail to
+			// be fetched every time, as with SAML SSO, holding the range back would make it keep
+			// growing until it eventually hits the search result limit.
 			batch := m.tracker.Apply(msg.poll, msg.result.Items)
 			hasUpdates := len(batch.Entries) > 0
 			if hasUpdates {
@@ -252,8 +267,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if isFirstFetch {
 				m.readBatchCount = len(m.batches)
 			}
-			// 初回の取得では更新が無くても「Loading...」を「No updates since ...」に
-			// 置き換える必要があるため描き直す。
+			// Redraw on the first fetch even without updates, because "Loading..." must be
+			// replaced with "No updates since ...".
 			if isFirstFetch || hasUpdates {
 				m.refreshTimeline()
 			}
@@ -270,14 +285,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.prs = msg.prs
 			s.checkedAt = msg.startedAt
 		}
-		// 取得できなかった回も描き直すのは、取得できなかった旨と、新しい基準での時刻の書き方を出すため
+		// Redraw even when the fetch failed, to show that it failed and to write times against the
+		// new reference
 		m.refreshOpenPullRequests()
 		return m, nil
 
 	case spinner.TickMsg:
-		// スピナーは状態行（View で毎回組み立てる）にしか出さないため、
-		// viewport の内容を作り直す必要はない。tick のチェーンは取得中かどうかに
-		// かかわらず継続させ、再起動の経路を持たずに済むようにしている。
+		// The spinner appears only on the status line (built on every View call), so there is no
+		// need to rebuild the viewport contents. The tick chain keeps running whether or not a
+		// fetch is in progress, so that there is no need for a path to restart it.
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
@@ -285,7 +301,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// activeView は表示中のタブの viewport を返す。
+// activeView returns the viewport of the tab being shown.
 func (m *Model) activeView() *viewport.Model {
 	if m.activeTab == tabOpenPullRequests {
 		return &m.openPullRequestsView
@@ -293,12 +309,14 @@ func (m *Model) activeView() *viewport.Model {
 	return &m.timelineView
 }
 
-// refreshTimeline はタイムラインの viewport の内容を作り直す。先頭を表示していた場合は
-// 追記後も先頭に追従させる。過去の分を読んでいる最中は、先頭に足された行数だけ
-// オフセットをずらし、読んでいた行が画面上で動かないようにする。
+// refreshTimeline rebuilds the contents of the timeline viewport. If the top was being shown, it
+// keeps following the top after new lines are added. While older entries are being read, it
+// shifts the offset by the number of lines added at the top, so the line being read does not move
+// on the screen.
 //
-// 行数の差をそのまま先頭への追加分とみなせるのは、追記が先頭にしか起きず、
-// 端末幅の変更では行を折り返さず切り詰めるため行数が変わらないから。
+// The difference in line count can be taken as the lines added at the top, because additions
+// happen only at the top, and a change in terminal width does not change the line count, since
+// lines are truncated rather than wrapped.
 func (m *Model) refreshTimeline() {
 	if !m.ready {
 		return
@@ -314,8 +332,9 @@ func (m *Model) refreshTimeline() {
 	m.timelineView.SetYOffset(prevOffset + m.timelineView.TotalLineCount() - prevLines)
 }
 
-// refreshOpenPullRequests は一覧の viewport の内容を作り直す。一覧は取得のたびに丸ごと入れ替わり、
-// タイムラインのように読んでいた行を追えないため、スクロール位置はそのまま残す。
+// refreshOpenPullRequests rebuilds the contents of the list viewport. The list is replaced
+// entirely on every fetch, and the line being read cannot be tracked as in the timeline, so the
+// scroll position is left as is.
 func (m *Model) refreshOpenPullRequests() {
 	if !m.ready {
 		return
@@ -324,7 +343,7 @@ func (m *Model) refreshOpenPullRequests() {
 	m.openPullRequests.isStale = false
 }
 
-// loadingText は、最初の取得が終わるまで各タブに出す文言。
+// loadingText is the text shown in each tab until the first fetch finishes.
 var loadingText = faintStyle.Render("Loading...")
 
 func (m *Model) openPullRequestsContent() string {
@@ -350,13 +369,14 @@ func (m *Model) renderTimeline() string {
 		if m.lastCheckedAt.IsZero() {
 			return loadingText
 		}
-		// 初めて成功した取得は、失敗した回があっても初回の始点から検索している
+		// The first successful fetch searches from the initial start point, even if earlier rounds
+		// failed
 		return faintStyle.Render(NoUpdatesText(m.tracker.FirstSince()))
 	}
 	return m.renderCache.render(m.batches, m.readBatchCount, m.renderOptions(m.timelineView.Width))
 }
 
-// renderOptions は、TUI のタブを width 桁で描くときの RenderOptions を返す。
+// renderOptions returns the RenderOptions for drawing a TUI tab width columns wide.
 func (m *Model) renderOptions(width int) RenderOptions {
 	return RenderOptions{Viewer: m.viewer, Width: width, ShowURL: m.showURL, IsTUI: true}
 }
@@ -370,7 +390,8 @@ func (m Model) View() string {
 		viewer = "@" + m.viewer
 	}
 	title := lipgloss.NewStyle().Bold(true).Render("gh-timeline — " + viewer)
-	// 折り返しで viewport の高さの計算がずれないよう、viewport 以外の行も端末幅で切り詰める。
+	// Truncate the lines outside the viewport to the terminal width too, so that wrapping does not
+	// throw off the viewport height calculation.
 	width := m.timelineView.Width
 	status := m.statusLine()
 	if ansi.StringWidth(title)+titleStatusMinGap+ansi.StringWidth(status) > width {
@@ -379,11 +400,13 @@ func (m Model) View() string {
 	return titleLine(title, status, width) + "\n" + truncate(m.tabLine(), width) + "\n" + m.activeView().View() + "\n" + truncate(m.footer(), width)
 }
 
-// titleStatusMinGap は、端末が狭く右寄せできないときに、タイトルと状態の間に空ける桁数。
-// 1 桁ではタイトルの末尾のログイン名と状態がつながって読めるため 2 桁にする。
+// titleStatusMinGap is the number of columns between the title and the status when the terminal
+// is too narrow to right-align the status.
+// It is 2, because with 1 the login at the end of the title and the status read as one run.
 const titleStatusMinGap = 2
 
-// titleLine はタイトルを左に、状態を右端に寄せた 1 行を返す。幅が足りなければタイトルを残し、状態の側を切り詰める。
+// titleLine returns a line with the title on the left and the status aligned to the right edge.
+// If the width is not enough, it keeps the title and truncates the status.
 func titleLine(title, status string, width int) string {
 	if status == "" {
 		return truncate(title, width)
@@ -392,11 +415,14 @@ func titleLine(title, status string, width int) string {
 	return truncate(title+strings.Repeat(" ", gap)+status, width)
 }
 
-// activeTabStyle は表示中のタブ名の描き方。[ ] で囲むなど文字で示さないのは、タブの並びだと読み取れなかったため。
+// activeTabStyle is how the name of the tab being shown is drawn. It is not marked with
+// characters, such as by enclosing it in [ ], because that was not recognizable as a row of tabs.
 var activeTabStyle = lipgloss.NewStyle().Reverse(true)
 
-// tabLine はタブ名を並べ、表示中のタブを反転表示にし、もう片方を薄くする。
-// 一覧のタブ名には、切り替える前に抱えている PR の数が分かるよう、取得できていれば件数を付ける。
+// tabLine lays out the tab names, showing the active tab in reverse video and the other one
+// faint.
+// The list tab name gets the count once the list has been fetched, so the number of PRs the viewer
+// has to handle is visible before switching.
 func (m Model) tabLine() string {
 	openPullRequestsName := "open PRs"
 	if prs := m.openPullRequests.prs; prs != nil {
@@ -420,26 +446,30 @@ func (m Model) statusLine() string {
 	return m.shortStatusLine() + faintStyle.Render(" · every "+m.interval.String())
 }
 
-// shortStatusLine は statusLine から間隔を除いたもの。タイトルが長く 1 行に収まらないときに使う。
-// 間隔から落とすのは、起動してから変わらない値で、次の取得の時刻より知る必要が薄いため。
+// shortStatusLine is statusLine without the interval. It is used when the title is long and the
+// line does not fit.
+// The interval is dropped first because it does not change after startup and is less needed than
+// the time of the next fetch.
 func (m Model) shortStatusLine() string {
 	if m.isFetching {
-		// spinner.Dot のフレームは後ろに空白を含む
+		// spinner.Dot frames include a trailing space
 		return m.spinner.View() + faintStyle.Render("checking...")
 	}
 	if m.nextPollAt.IsZero() {
 		return ""
 	}
 	text := "next " + m.nextPollAt.Format(clockLayout)
-	// checked には成功した回の時刻だけを出す。失敗した回の時刻を出すと、取得できたように読めるため。
+	// checked shows only the time of a successful round, because the time of a failed round would
+	// read as if the fetch had succeeded.
 	if !m.lastCheckedAt.IsZero() {
 		text = fmt.Sprintf("checked %s · %s", m.lastCheckedAt.Format(clockLayout), text)
 	}
 	return faintStyle.Render(text)
 }
 
-// footerSeparator はフッタの項目の間の空白。3 つでは tab: switch を足したタイムラインのタブで 85 桁になり、
-// 80 桁の端末で末尾の q: quit が切れるため 2 つにする。
+// footerSeparator is the space between footer items. It is two spaces, because with three the
+// timeline tab, with tab: switch added, is 85 columns wide and the trailing q: quit gets cut off
+// on an 80-column terminal.
 const footerSeparator = "  "
 
 func (m Model) footer() string {
@@ -449,11 +479,12 @@ func (m Model) footer() string {
 	}
 	keyHints = append(keyHints, "tab: switch", "r: refresh", "q: quit")
 	keys := faintStyle.Render(strings.Join(keyHints, footerSeparator))
-	// エラーと警告はキー案内より前に出す。後ろに付けると、80 桁の端末ではキー案内だけで
-	// 幅をほぼ使い切り、切り詰めで本文が消えてしまうため。
+	// Errors and warnings go before the key hints. If they came after, the key hints alone would
+	// use up nearly all of an 80-column terminal, and truncation would cut off the message.
 	switch {
 	case m.lastErr != nil:
-		// 失敗した回は tracker の検索範囲を進めないので、次の成功時にまとめて取り直される。
+		// A failed round does not advance tracker's search range, so its updates are refetched
+		// together on the next success.
 		return closedStyle.Render("error: "+oneLine(m.lastErr.Error())) + footerSeparator + keys
 	case m.missingResultsWarning != "":
 		return draftStyle.Render(oneLine(m.missingResultsWarning)) + footerSeparator + keys
@@ -463,7 +494,8 @@ func (m Model) footer() string {
 	return keys
 }
 
-// oneLine は、複数行になりうるメッセージ（GitHub API の HTTP エラーなど）をフッタの 1 行に収める。
+// oneLine fits a message that may span multiple lines (such as an HTTP error from the GitHub API)
+// on a single footer line.
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
