@@ -13,6 +13,7 @@ query openPullRequests($searchQuery: String!, $first: Int!) {
         isDraft
         updatedAt
         repository { nameWithOwner }
+        author { login }
         viewerDidAuthor
         viewerLatestReviewRequest { requestedReviewer { __typename } }
         viewerLatestReview { state }
@@ -20,6 +21,9 @@ query openPullRequests($searchQuery: String!, $first: Int!) {
         assignees(first: 10) { nodes { login } }
         # first: 10 は、1 つの PR にレビューを依頼する人とチームがふつう数件に収まるため。超えた分にだけチームがいると team と出ない。
         reviewRequests(first: 10) { nodes { requestedReviewer { __typename } } }
+        # first: 10 は、1 つの PR をレビューする人と bot がふつう数件に収まるため。超えた分にだけ人のレビューがあると、
+        # 誰もレビューしていないものとして team を目立たせてしまう。
+        latestReviews(first: 10) { nodes { state author { __typename login } } }
       }
     }
   }

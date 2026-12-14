@@ -751,6 +751,48 @@ func TestInvolvementOf_PicksTheFirstMatchInOrder(t *testing.T) {
 	}
 }
 
+func TestHasHumanReview_CountsSubmittedReviewsByOthersThanAuthorAndBots(t *testing.T) {
+	const author = `"author": {"__typename": "User", "login": "alice"}, `
+	for _, tc := range []struct {
+		name    string
+		reviews string
+		want    bool
+	}{
+		{"no reviews", `[]`, false},
+		{"commented by another person", `[{"state": "COMMENTED", "author": {"__typename": "User", "login": "bob"}}]`, true},
+		{"dismissed review still counts", `[{"state": "DISMISSED", "author": {"__typename": "User", "login": "bob"}}]`, true},
+		{"review by deleted account", `[{"state": "APPROVED", "author": null}]`, true},
+		{"author's own review", `[{"state": "COMMENTED", "author": {"__typename": "User", "login": "alice"}}]`, false},
+		{"bot review", `[{"state": "COMMENTED", "author": {"__typename": "Bot", "login": "copilot-pull-request-reviewer"}}]`, false},
+		{"pending review", `[{"state": "PENDING", "author": {"__typename": "User", "login": "me"}}]`, false},
+		{"person after author and bot", `[
+			{"state": "COMMENTED", "author": {"__typename": "User", "login": "alice"}},
+			{"state": "COMMENTED", "author": {"__typename": "Bot", "login": "coderabbitai"}},
+			{"state": "APPROVED", "author": {"__typename": "User", "login": "bob"}}]`, true},
+	} {
+		raw := openPullRequestNode(t, author+`"latestReviews": {"nodes": `+tc.reviews+`}`)
+		if got := hasHumanReview(raw); got != tc.want {
+			t.Errorf("%s: hasHumanReview = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestClientOpenPullRequests_ReadsHumanReview(t *testing.T) {
+	client := newTestClient(t, respondGraphQL(`{"data": {"viewer": {"login": "me"}, "search": {"issueCount": 1, "nodes": [
+	  {"__typename": "PullRequest", "number": 1, "title": "Reviewed", "url": "https://github.com/o/r/pull/1",
+	   "state": "OPEN", "updatedAt": "2026-11-20T01:00:00Z", "repository": {"nameWithOwner": "o/r"},
+	   "author": {"__typename": "User", "login": "alice"},
+	   "latestReviews": {"nodes": [{"state": "APPROVED", "author": {"__typename": "User", "login": "bob"}}]}}
+	]}}}`))
+	prs, err := client.OpenPullRequests(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prs.Items) != 1 || !prs.Items[0].HasHumanReview {
+		t.Errorf("Items = %+v, want one pull request with HasHumanReview", prs.Items)
+	}
+}
+
 func TestParseResponse_ReadsEverySearch(t *testing.T) {
 	var searches []string
 	for i, name := range slices.Sorted(maps.Keys(searchQueries(time.Now(), false))) {

@@ -657,6 +657,24 @@ func TestRenderOpenPullRequests_HighlightsReviewRequested(t *testing.T) {
 	}
 }
 
+func TestRenderOpenPullRequests_HighlightsTeamRequestOnlyUntilSomeoneReviews(t *testing.T) {
+	useANSI256(t)
+	reviewed := involvedPR(1, timeAt(14, 0), github.InvolvementTeamReviewRequested)
+	reviewed.HasHumanReview = true
+	prs := openPullRequestsOf(
+		involvedPR(2, timeAt(14, 0), github.InvolvementTeamReviewRequested),
+		reviewed,
+	)
+	lines := strings.Split(renderListAt1405(prs, RenderOptions{}), "\n")
+	label := fmt.Sprintf("%-*s", involvementLabelWidth, "team")
+	if want := actionStyle.Render(label); !strings.Contains(lines[1], want) {
+		t.Errorf("line %q does not color an unreviewed team request like requested %q", lines[1], want)
+	}
+	if want := faintStyle.Render(label); !strings.Contains(lines[2], want) {
+		t.Errorf("line %q does not dim a team request someone has reviewed %q", lines[2], want)
+	}
+}
+
 func TestRenderOpenPullRequests_SingularHeading(t *testing.T) {
 	got := ansi.Strip(renderListAt1405(openPullRequestsOf(openPR(1, "Only", timeAt(14, 0))), RenderOptions{}))
 	if first, _, _ := strings.Cut(got, "\n"); first != "1 open pull request · as of 14:05" {

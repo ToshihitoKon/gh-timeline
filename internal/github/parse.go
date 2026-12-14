@@ -65,6 +65,7 @@ type openPullRequestsPage struct {
 // rawOpenPullRequest は open な PR の一覧の検索結果の 1 件。自分との関係を表す項目は、一覧でだけ取得する。
 type rawOpenPullRequest struct {
 	rawItem
+	Author                    *rawActor         `json:"author"` // 作者のアカウントが削除されていれば null
 	ViewerDidAuthor           bool              `json:"viewerDidAuthor"`
 	ViewerLatestReviewRequest *rawReviewRequest `json:"viewerLatestReviewRequest"` // 自分へのレビュー依頼が無ければ null
 	ViewerLatestReview        *struct {
@@ -76,6 +77,14 @@ type rawOpenPullRequest struct {
 	ReviewRequests struct {
 		Nodes []rawReviewRequest `json:"nodes"`
 	} `json:"reviewRequests"`
+	LatestReviews struct {
+		Nodes []rawLatestReview `json:"nodes"`
+	} `json:"latestReviews"` // 人ごとに最新の 1 件
+}
+
+type rawLatestReview struct {
+	State  string    `json:"state"`
+	Author *rawActor `json:"author"` // アカウントが削除されていれば null
 }
 
 type rawReviewRequest struct {
@@ -228,7 +237,11 @@ func buildOpenPullRequests(page *openPullRequestsPage, includeTeamReviews bool, 
 			prs.NumUnreadable++
 			continue
 		}
-		prs.Items = append(prs.Items, OpenPullRequest{Item: item, Involvement: involvementOf(raw, page.Viewer.Login, includeTeamReviews)})
+		prs.Items = append(prs.Items, OpenPullRequest{
+			Item:           item,
+			Involvement:    involvementOf(raw, page.Viewer.Login, includeTeamReviews),
+			HasHumanReview: hasHumanReview(raw),
+		})
 	}
 	// 検索の sort:updated-desc に任せず並べ直すのは、検索インデックス上の更新日時と
 	// 応答の updatedAt が食い違いうるため。食い違うと、行に出す時刻の並びが崩れる。
@@ -260,6 +273,18 @@ func involvementOf(raw rawOpenPullRequest, viewer string, includeTeamReviews boo
 		return InvolvementTeamReviewRequested
 	}
 	return InvolvementUnknown
+}
+
+// hasHumanReview は、PR の作者以外の人が、提出したレビューを 1 件でも持っているかを返す。
+//
+// 作者のレビューを除くのは、作者が自分の PR の差分にコメントするとレビューとして記録され、
+// 誰も見ていないのにレビュー済みになってしまうため。bot を除くのは、bot が自動でレビューする
+// リポジトリで、チームへの依頼がすべてレビュー済みになってしまうため。
+func hasHumanReview(raw rawOpenPullRequest) bool {
+	return slices.ContainsFunc(raw.LatestReviews.Nodes, func(r rawLatestReview) bool {
+		isByAuthor := r.Author != nil && raw.Author != nil && r.Author.Login == raw.Author.Login
+		return r.State != "PENDING" && !r.Author.isBot() && !isByAuthor
+	})
 }
 
 // convertItem は検索結果の 1 件を Item にする。PR / issue 以外
