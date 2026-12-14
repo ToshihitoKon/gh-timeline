@@ -99,6 +99,10 @@ type Model struct {
 
 	activeTab tab
 
+	// isCompressed reports whether compress mode is on: the timeline hides merged or closed PRs /
+	// issues, and the open PR list shows only the PRs awaiting the viewer's review.
+	isCompressed bool
+
 	// pollSeq identifies the scheduled poll. Rescheduling invalidates ticks scheduled before it.
 	// Fetching with the r key does not advance it, because ticks that arrive during the fetch are
 	// dropped by isFetching, and ticks that arrive after it are dropped by the rescheduling after
@@ -228,6 +232,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshTimeline()
 			}
 			return m, nil
+		case "c":
+			m.toggleCompressed()
+			return m, nil
 		case "G", "end":
 			m.activeView().GotoBottom()
 			return m, nil
@@ -301,6 +308,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// toggleCompressed switches compress mode and moves both tabs to the top. The reading position is
+// not kept, because the line being read may be among the hidden ones.
+func (m *Model) toggleCompressed() {
+	m.isCompressed = !m.isCompressed
+	if !m.ready {
+		return
+	}
+	m.timelineView.SetContent(m.renderTimeline())
+	m.timelineView.GotoTop()
+	if m.activeTab == tabOpenPullRequests {
+		m.refreshOpenPullRequests()
+	} else {
+		m.openPullRequests.isStale = true
+	}
+	m.openPullRequestsView.GotoTop()
+}
+
 // activeView returns the viewport of the tab being shown.
 func (m *Model) activeView() *viewport.Model {
 	if m.activeTab == tabOpenPullRequests {
@@ -317,6 +341,9 @@ func (m *Model) activeView() *viewport.Model {
 // The difference in line count can be taken as the lines added at the top, because additions
 // happen only at the top, and a change in terminal width does not change the line count, since
 // lines are truncated rather than wrapped.
+// In compress mode, a new Batch can also hide older entries, which makes the line being read
+// shift by the hidden lines. Keeping it in place would require tracking which lines were hidden,
+// so it is left as is.
 func (m *Model) refreshTimeline() {
 	if !m.ready {
 		return
@@ -351,10 +378,11 @@ func (m *Model) openPullRequestsContent() string {
 	switch {
 	case s.prs != nil:
 		return renderOpenPullRequests(openPullRequestList{
-			prs:       *s.prs,
-			checkedAt: s.checkedAt,
-			now:       s.lastTriedAt,
-			updateErr: s.lastErr,
+			prs:            *s.prs,
+			checkedAt:      s.checkedAt,
+			now:            s.lastTriedAt,
+			updateErr:      s.lastErr,
+			isAwaitingOnly: m.isCompressed,
 		}, m.renderOptions(m.openPullRequestsView.Width))
 	case errors.Is(s.lastErr, github.ErrOpenPullRequestsUnsupported):
 		return faintStyle.Render("This GitHub host cannot search open pull requests.")
@@ -373,8 +401,20 @@ func (m *Model) renderTimeline() string {
 		// failed
 		return faintStyle.Render(NoUpdatesText(m.tracker.FirstSince()))
 	}
-	return m.renderCache.render(m.batches, m.readBatchCount, m.renderOptions(m.timelineView.Width))
+	var hiddenKeys map[string]bool
+	if m.isCompressed {
+		hiddenKeys = finishedItemKeys(m.batches)
+	}
+	content := m.renderCache.render(m.batches, m.readBatchCount, m.renderOptions(m.timelineView.Width), hiddenKeys)
+	if content == "" {
+		return faintStyle.Render(allHiddenText)
+	}
+	return content
 }
+
+// allHiddenText is shown in compress mode when every update is on a merged or closed PR / issue.
+// It is kept within 80 columns, because the viewport truncates lines instead of wrapping them.
+const allHiddenText = "Only merged or closed items were updated. Press c to show them."
 
 // renderOptions returns the RenderOptions for drawing a TUI tab width columns wide.
 func (m *Model) renderOptions(width int) RenderOptions {
@@ -434,9 +474,13 @@ func (m Model) tabLine() string {
 		}
 		return faintStyle.Render(" " + name + " ")
 	}
-	return renderTab("timeline", m.activeTab == tabTimeline) +
+	line := renderTab("timeline", m.activeTab == tabTimeline) +
 		faintStyle.Render("│") +
 		renderTab(openPullRequestsName, m.activeTab == tabOpenPullRequests)
+	if m.isCompressed {
+		line += faintStyle.Render("  compressed")
+	}
+	return line
 }
 
 func (m Model) statusLine() string {
@@ -473,11 +517,18 @@ func (m Model) shortStatusLine() string {
 const footerSeparator = "  "
 
 func (m Model) footer() string {
-	keyHints := []string{"↑/↓: scroll", "g/G: top/bottom"}
+	// The timeline tab's hints fill exactly 80 columns. ↑/↓: scroll was dropped to make room for
+	// the compress hint, because the arrow keys are the one thing people try without being told.
+	// Both compress hints are 11 columns wide, so toggling does not change the footer width.
+	compressHint := "c: compress"
+	if m.isCompressed {
+		compressHint = "c: show all"
+	}
+	keyHints := []string{"g/G: top/bottom"}
 	if m.activeTab == tabTimeline {
 		keyHints = append(keyHints, "space: mark read")
 	}
-	keyHints = append(keyHints, "tab: switch", "r: refresh", "q: quit")
+	keyHints = append(keyHints, compressHint, "tab: switch", "r: refresh", "q: quit")
 	keys := faintStyle.Render(strings.Join(keyHints, footerSeparator))
 	// Errors and warnings go before the key hints. If they came after, the key hints alone would
 	// use up nearly all of an 80-column terminal, and truncation would cut off the message.

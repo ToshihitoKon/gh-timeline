@@ -104,15 +104,30 @@ type RenderOptions struct {
 // as read and newer ones as unread.
 func RenderBatches(batches []timeline.Batch, readCount int, opts RenderOptions) string {
 	var cache batchRenderCache
-	return cache.render(batches, readCount, opts)
+	return cache.render(batches, readCount, opts, nil)
 }
 
-// batchRenderCache keeps, for each Batch, its lines without the gutter and before truncation, so
-// that already rendered Batches are not rendered again.
-// The gutter and truncation are applied when joining, so marking Batches as read or resizing the
-// terminal does not cause re-rendering either.
-// It assumes Batches are only appended and never change, and keeps the lines of batches[i] in
-// blocks[i].
+// finishedItemKeys returns the Keys of the PRs / issues whose latest known state is merged or
+// closed. The latest known state is the one in the newest Batch the item appears in.
+func finishedItemKeys(batches []timeline.Batch) map[string]bool {
+	keys := map[string]bool{}
+	for _, b := range batches {
+		for _, e := range b.Entries {
+			keys[e.Item.Key()] = isFinished(e.Item)
+		}
+	}
+	return keys
+}
+
+func isFinished(item github.Item) bool {
+	return item.State == "MERGED" || item.State == "CLOSED"
+}
+
+// batchRenderCache keeps, for each Batch, the lines of its entries without the gutter and before
+// truncation, so that already rendered Batches are not rendered again.
+// The gutter, truncation, and hiding entries are applied when joining, so marking Batches as read,
+// resizing the terminal, or toggling compress mode does not cause re-rendering either.
+// It assumes Batches are only appended and never change, and keeps batches[i] in blocks[i].
 //
 // Capping the number of kept Batches would be simpler, but it is not done because it would lose
 // the history that can be scrolled back through.
@@ -120,23 +135,41 @@ type batchRenderCache struct {
 	// bodyOpts is the RenderOptions blocks were rendered with. Width, which does not change line
 	// contents, is kept at 0.
 	bodyOpts RenderOptions
-	blocks   [][]batchLine
+	blocks   []renderedBatch
 }
 
-// render returns the same result as RenderBatches.
-func (c *batchRenderCache) render(batches []timeline.Batch, readCount int, opts RenderOptions) string {
+// renderedBatch is a Batch rendered without its separator line. The separator is rendered when
+// joining, because whether it shows the date depends on which older Batch is shown right below it.
+type renderedBatch struct {
+	checkedAt time.Time
+	entries   []renderedEntry
+}
+
+type renderedEntry struct {
+	key   string // Key of the PR / issue
+	lines []batchLine
+}
+
+// render returns the same result as RenderBatches, leaving out the entries of PRs / issues in
+// hiddenKeys and the Batches whose entries are all hidden. It returns an empty string if nothing
+// is left.
+func (c *batchRenderCache) render(batches []timeline.Batch, readCount int, opts RenderOptions, hiddenKeys map[string]bool) string {
 	bodyOpts := opts
 	bodyOpts.Width = 0
 	if bodyOpts != c.bodyOpts || len(c.blocks) > len(batches) {
 		c.bodyOpts = bodyOpts
 		c.blocks = nil
 	}
-	for i := len(c.blocks); i < len(batches); i++ {
-		var prev time.Time
-		if i > 0 {
-			prev = batches[i-1].CheckedAt
+	for _, b := range batches[len(c.blocks):] {
+		c.blocks = append(c.blocks, renderBatchBody(b, bodyOpts))
+	}
+
+	var shown []int // indexes of the Batches to show, oldest first
+	for i, block := range c.blocks {
+		isAllHidden := len(block.entries) > 0 && !slices.ContainsFunc(block.entries, func(e renderedEntry) bool { return !hiddenKeys[e.key] })
+		if !isAllHidden {
+			shown = append(shown, i)
 		}
-		c.blocks = append(c.blocks, batchLines(batches[i], prev, bodyOpts))
 	}
 
 	var gutters gutterSet
@@ -144,18 +177,30 @@ func (c *batchRenderCache) render(batches []timeline.Batch, readCount int, opts 
 		gutters = newGutterSet()
 	}
 	var sb strings.Builder
-	for i, block := range slices.Backward(c.blocks) {
+	writeLine := func(l batchLine, isUnread bool) {
+		g := gutters.cell(l.kind, isUnread)
+		sb.WriteString(g.text)
+		sb.WriteString(fitLine(l, opts.Width, g.width))
+	}
+	for k, i := range slices.Backward(shown) {
 		if sb.Len() > 0 {
 			sb.WriteString("\n\n")
 		}
+		block := c.blocks[i]
+		var prevCheckedAt time.Time
+		if k > 0 {
+			prevCheckedAt = c.blocks[shown[k-1]].checkedAt
+		}
 		isUnread := i >= readCount
-		for j, l := range block {
-			if j > 0 {
-				sb.WriteByte('\n')
+		writeLine(newBatchLine(lineSeparator, separator(block.checkedAt, prevCheckedAt)), isUnread)
+		for _, e := range block.entries {
+			if hiddenKeys[e.key] {
+				continue
 			}
-			g := gutters.cell(l.kind, isUnread)
-			sb.WriteString(g.text)
-			sb.WriteString(fitLine(l, opts.Width, g.width))
+			for _, l := range e.lines {
+				sb.WriteByte('\n')
+				writeLine(l, isUnread)
+			}
 		}
 	}
 	return sb.String()
@@ -231,26 +276,31 @@ func gutter(kind lineKind, isUnread bool) string {
 	return newMark + " "
 }
 
-func batchLines(b timeline.Batch, prevCheckedAt time.Time, opts RenderOptions) []batchLine {
-	lines := []batchLine{newBatchLine(lineSeparator, separator(b.CheckedAt, prevCheckedAt))}
+func renderBatchBody(b timeline.Batch, opts RenderOptions) renderedBatch {
+	rb := renderedBatch{checkedAt: b.CheckedAt}
 	for _, e := range b.Entries {
-		events := entryEvents(e)
-		var linkURL string
-		if opts.IsTUI {
-			linkURL = e.Item.URL
-		}
-		tone := headerNormal
-		isOnlyViewer := !slices.ContainsFunc(events, func(ev displayEvent) bool { return ev.Actor != opts.Viewer })
-		if isOnlyViewer {
-			tone = headerFaint
-		}
-		lines = append(lines, newBatchLine(lineItemHeader, renderItemHeader(e.Item, tone, linkURL)))
-		if url := e.Item.URL; opts.ShowURL && url != "" {
-			lines = append(lines, newBatchLine(lineURL, eventIndent+renderURL(url, linkURL)))
-		}
-		for _, ev := range events {
-			lines = append(lines, newBatchLine(lineEvent, renderEventLine(ev, e.Item.Repo, b.CheckedAt, opts)))
-		}
+		rb.entries = append(rb.entries, renderedEntry{key: e.Item.Key(), lines: entryLines(e, b.CheckedAt, opts)})
+	}
+	return rb
+}
+
+func entryLines(e timeline.Entry, checkedAt time.Time, opts RenderOptions) []batchLine {
+	events := entryEvents(e)
+	var linkURL string
+	if opts.IsTUI {
+		linkURL = e.Item.URL
+	}
+	tone := headerNormal
+	isOnlyViewer := !slices.ContainsFunc(events, func(ev displayEvent) bool { return ev.Actor != opts.Viewer })
+	if isOnlyViewer {
+		tone = headerFaint
+	}
+	lines := []batchLine{newBatchLine(lineItemHeader, renderItemHeader(e.Item, tone, linkURL))}
+	if url := e.Item.URL; opts.ShowURL && url != "" {
+		lines = append(lines, newBatchLine(lineURL, eventIndent+renderURL(url, linkURL)))
+	}
+	for _, ev := range events {
+		lines = append(lines, newBatchLine(lineEvent, renderEventLine(ev, e.Item.Repo, checkedAt, opts)))
 	}
 	return lines
 }
@@ -609,6 +659,8 @@ type openPullRequestList struct {
 	// yesterday's updates could be read as times of today.
 	now       time.Time
 	updateErr error // error from a failed fetch after prs
+	// isAwaitingOnly reports whether to show only the PRs isAwaitingReview reports.
+	isAwaitingOnly bool
 }
 
 // renderOpenPullRequests renders the list of open PRs as a count line followed by lines like
@@ -619,15 +671,12 @@ type openPullRequestList struct {
 // If some PRs did not fit in the list, it shows "  and N more" at the end.
 func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string {
 	prs := list.prs
-	asOf := " · as of " + formatTimeOnDayOf(list.checkedAt, list.now)
-	heading := fmt.Sprintf("%d open pull requests", prs.TotalCount)
-	switch prs.TotalCount {
-	case 0:
-		heading = "No open pull requests"
-	case 1:
-		heading = "1 open pull request"
+	shownItems := prs.Items
+	if list.isAwaitingOnly {
+		shownItems = slices.DeleteFunc(slices.Clone(prs.Items), func(pr github.OpenPullRequest) bool { return !isAwaitingReview(pr) })
 	}
-	lines := []string{faintStyle.Render(heading + asOf)}
+	asOf := " · as of " + formatTimeOnDayOf(list.checkedAt, list.now)
+	lines := []string{faintStyle.Render(openPullRequestsHeading(prs.TotalCount, len(shownItems), list.isAwaitingOnly) + asOf)}
 	if list.updateErr != nil {
 		lines = append(lines, draftStyle.Render("could not update: "+oneLine(list.updateErr.Error())))
 	}
@@ -635,7 +684,7 @@ func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string
 		lines = append(lines, draftStyle.Render(fmt.Sprintf("%d could not be read: %s", prs.NumUnreadable, strings.Join(prs.PartialErrors, "; "))))
 	}
 	headerIndent := strings.Repeat(" ", len(eventIndent)+updatedAtWidth+len(openPullRequestColumnGap)+involvementLabelWidth+len(openPullRequestColumnGap))
-	for _, pr := range prs.Items {
+	for _, pr := range shownItems {
 		var linkURL string
 		if opts.IsTUI {
 			linkURL = pr.URL
@@ -662,18 +711,39 @@ func renderOpenPullRequests(list openPullRequestList, opts RenderOptions) string
 	return strings.Join(lines, "\n")
 }
 
+// openPullRequestsHeading returns the heading of the list, such as "15 open pull requests", or
+// "2 of 15 open pull requests awaiting review" when only PRs awaiting review are shown.
+func openPullRequestsHeading(totalCount, shownCount int, isAwaitingOnly bool) string {
+	if totalCount == 0 {
+		return "No open pull requests"
+	}
+	noun := "open pull requests"
+	if totalCount == 1 {
+		noun = "open pull request"
+	}
+	if isAwaitingOnly {
+		return fmt.Sprintf("%d of %d %s awaiting review", shownCount, totalCount, noun)
+	}
+	return fmt.Sprintf("%d %s", totalCount, noun)
+}
+
 // renderInvolvement renders the reason a PR is in the list, left-aligned to the column width.
-// Reasons that wait on the viewer are highlighted in the same color as timeline actions, and the
-// rest are faint.
-// Team review requests are highlighted when nobody has reviewed yet, because, as with personal
-// requests, it may be the viewer's turn to look.
+// Reasons of PRs awaiting the viewer's review are highlighted in the same color as timeline
+// actions, and the rest are faint.
 func renderInvolvement(pr github.OpenPullRequest) string {
 	label := fmt.Sprintf("%-*s", involvementLabelWidth, involvementLabels[pr.Involvement])
-	isAwaitingTeamReview := pr.Involvement == github.InvolvementTeamReviewRequested && !pr.HasHumanReview
-	if pr.Involvement == github.InvolvementReviewRequested || isAwaitingTeamReview {
+	if isAwaitingReview(pr) {
 		return actionStyle.Render(label)
 	}
 	return faintStyle.Render(label)
+}
+
+// isAwaitingReview reports whether pr may be waiting for the viewer's review.
+// Team review requests count when nobody has reviewed yet, because, as with personal requests, it
+// may be the viewer's turn to look.
+func isAwaitingReview(pr github.OpenPullRequest) bool {
+	isAwaitingTeamReview := pr.Involvement == github.InvolvementTeamReviewRequested && !pr.HasHumanReview
+	return pr.Involvement == github.InvolvementReviewRequested || isAwaitingTeamReview
 }
 
 // formatUpdatedAt writes a time in the list more coarsely the further it is from now: the time if
