@@ -19,8 +19,8 @@ jobs:
       - id: release
         uses: googleapis/release-please-action@v5
 
-  # release-please が GITHUB_TOKEN で作ったタグではほかのワークフローが起動しないため、
-  # GoReleaser はタグの push で動く別のワークフローにせず、ここで続けて動かす。
+  # A tag that release-please creates with GITHUB_TOKEN does not trigger other workflows, so run
+  # GoReleaser here as a follow-up job instead of in a separate workflow triggered by tag pushes.
   goreleaser:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'

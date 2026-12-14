@@ -1,4 +1,5 @@
-// Command gh-timeline は自分が関わる GitHub の PR / issue の更新を時系列で流す TUI。
+// Command gh-timeline is a TUI that streams updates to the GitHub PRs / issues you are involved
+// in, in chronological order.
 package main
 
 import (
@@ -17,18 +18,19 @@ import (
 	"github.com/ToshihitoKon/gh-timeline/internal/ui"
 )
 
-// version は GoReleaser がビルド時に -ldflags "-X main.version=..." でタグ名（v0.1.0 など）を埋め込む。
+// version has the tag name (such as v0.1.0) embedded by GoReleaser at build time with
+// -ldflags "-X main.version=...".
 var version = "dev"
 
-// resolveVersion は表示するバージョンを返す。
+// resolveVersion returns the version to display.
 func resolveVersion() string {
 	info, _ := debug.ReadBuildInfo()
 	return pickVersion(version, info)
 }
 
-// pickVersion は ldflags で埋め込まれた版を優先する。go install でビルドした場合は ldflags が
-// 渡らず "dev" のままになるため、Go が埋め込むモジュールのバージョン（v0.1.0 など）を使う。
-// info は build info を読めなかったとき nil。
+// pickVersion prefers the version embedded with ldflags. A build with go install gets no ldflags
+// and stays "dev", so it then uses the module version Go embeds (such as v0.1.0).
+// info is nil when the build info could not be read.
 func pickVersion(embedded string, info *debug.BuildInfo) string {
 	if embedded != "dev" {
 		return embedded
@@ -39,11 +41,13 @@ func pickVersion(embedded string, info *debug.BuildInfo) string {
 	return embedded
 }
 
-// minInterval はポーリング間隔の下限。1 回のポーリングの GraphQL のコストは、タイムラインの 12 ポイントと
-// open な PR の一覧の 1 ポイントで、ふつう 13 ポイントだが、タイムラインのどの検索条件も github.MaxSearchHits まで
-// 続きのページを取ると 49 ポイントになり、下限はこの場合で決めている。
-// 30 秒間隔では 1 時間に 5,880 ポイントとなり、上限の 5,000 ポイントを超えて同じトークンを使う
-// 他の gh コマンドまで止まる。1 分間隔なら 2,940 ポイントで、他の gh コマンドの分が残る。
+// minInterval is the lower bound of the polling interval. The GraphQL cost of one poll is usually
+// 13 points, 12 for the timeline and 1 for the list of open PRs, but it becomes 49 points when
+// every timeline search condition fetches further pages up to github.MaxSearchHits, and the lower
+// bound is set for that case.
+// A 30-second interval costs 5,880 points per hour, exceeding the 5,000-point limit and stopping
+// even other gh commands that use the same token. A 1-minute interval costs 2,940 points,
+// leaving room for other gh commands.
 const minInterval = time.Minute
 
 func main() {
@@ -78,8 +82,9 @@ func main() {
 		return
 	}
 
-	// マウスイベントを取る WithMouseCellMotion ではターミナルのドラッグ選択が効かなくなるため、
-	// alternate screen に入るだけにして、ホイールを ↑/↓ キーに変換するターミナルの機能に任せる。
+	// WithMouseCellMotion, which captures mouse events, disables the terminal's drag selection, so
+	// this only enters the alternate screen and leaves the wheel to the terminal feature that
+	// converts it into ↑/↓ keys.
 	p := tea.NewProgram(ui.NewModel(client, tracker, *interval, *showURL), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gh-timeline:", err)
@@ -87,7 +92,7 @@ func main() {
 	}
 }
 
-// checkFlags はフラグの値が受け付けられる範囲にあるかを確かめる。
+// checkFlags checks that the flag values are within the accepted ranges.
 func checkFlags(interval, lookback time.Duration) error {
 	if interval < minInterval {
 		return fmt.Errorf("-interval must be at least %s", minInterval)
@@ -98,13 +103,14 @@ func checkFlags(interval, lookback time.Duration) error {
 	return nil
 }
 
-// runDump は TUI を介さず、startedAt に始めた初回ポーリングと同じ内容をテキストで出力する。
-// 更新と取りこぼしの警告を stdout に、結果の一部を取得できなかったことを stderr に出す。
+// runDump prints, as text and without the TUI, the same content as a first poll started at
+// startedAt. It writes updates and the truncation warning to stdout, and the notice that part of
+// the results could not be fetched to stderr.
 func runDump(stdout, stderr io.Writer, fetcher timeline.Fetcher, tracker *timeline.Tracker, startedAt time.Time, showURL bool, timeout time.Duration) error {
 	poll := tracker.StartPoll(startedAt)
 	result, err := poll.Fetch(fetcher, timeout)
 	if err != nil {
-		// 時間切れは github.Client が "timed out" と書いて返すため、ここで包み直さない。
+		// Not wrapped again here, because github.Client already returns a timeout as "timed out".
 		return err
 	}
 	batch := tracker.Apply(poll, result.Items)

@@ -18,22 +18,26 @@ builds:
       - amd64
       - arm64
     ldflags:
-      # {{ .Version }} は先頭の v を落とすため、go install で入れたときの表記（v0.4.1）と揃うタグ名を使う。
+      # {{ .Version }} drops the leading v, so use the tag name, which matches the version shown
+      # when installed with go install (v0.4.1).
       - -s -w -X main.version={{ .Tag }}
 archives:
-  # gh extension install は Release から "gh-timeline-<os>-<arch>" で終わる名前のファイルを探し、
-  # そのまま実行ファイルとして置く。アーカイブに固めると見つけられないため、バイナリのまま載せる。
+  # gh extension install looks in the Release for a file whose name ends with
+  # "gh-timeline-<os>-<arch>" and installs it as the executable as is. It cannot find the binary
+  # inside an archive, so upload the bare binary.
   - formats: [binary]
     name_template: '{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}'
-# Release とその本文は release-please が下書きで先に作るため、GoReleaser はバイナリを載せて公開するだけにする。
+# release-please creates the Release and its body first as a draft, so GoReleaser only uploads the
+# binaries and publishes it.
 changelog:
   disable: true
 release:
   prerelease: auto
   mode: keep-existing
-  # GitHub の tag で Release を引く API は下書きを返さないため、下書きは名前で探させる。
-  # release-please は Release 名をタグと同じ "vX.Y.Z" にするので、名前もタグにそろえる。
+  # GitHub's API for looking up a Release by tag does not return drafts, so find the draft by name.
+  # release-please names the Release "vX.Y.Z", the same as the tag, so match the name to the tag.
   use_existing_draft: true
   name_template: "{{ .Tag }}"
-  # 途中で失敗したジョブを再実行すると、載せ終えたバイナリと重なって 422 で止まるため。
+  # Without this, rerunning a job that failed partway stops with a 422 on the binaries it already
+  # uploaded.
   replace_existing_artifacts: true

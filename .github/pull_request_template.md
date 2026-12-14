@@ -9,7 +9,7 @@ add `!` after the type or scope, e.g.
 `feat!: drop the time from -dump event lines`. Changes to how the TUI looks
 are not breaking; use `feat` or `fix`. Also add a commit override block to this
 description with a breaking-change footer that explains the old behavior,
-the new behavior and how to migrate. CLAUDE.md shows the format.
+the new behavior and how to migrate. AGENTS.md shows the format.
 -->
 
 # What

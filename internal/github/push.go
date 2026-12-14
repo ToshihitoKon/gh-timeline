@@ -11,40 +11,42 @@ import (
 	"github.com/cli/go-gh/v2/pkg/api"
 )
 
-// pushActivityPageSize は 1 つのブランチについて取得する push の件数。
-// 突き合わせるコミットは timelineItems の直近 10 件までなので必要な push も 10 件までだが、
-// 同じブランチの作成・削除なども同じ一覧に混ざるため余裕を持たせている。
+// pushActivityPageSize is the number of pushes fetched for one branch.
+// The commits to match are at most the latest 10 in timelineItems, so at most 10 pushes are
+// needed, but creations and deletions of the same branch are mixed into the same list, so it
+// leaves some margin.
 const pushActivityPageSize = 30
 
-// pushFetchConcurrency は push の取得を同時に行う PR の数の上限。
-// GitHub は同じ利用者からの同時リクエストを secondary rate limit で制限するため、
-// 1 件ずつ取るより速くなる範囲で小さく抑えている。
+// pushFetchConcurrency is the maximum number of PRs whose pushes are fetched at the same time.
+// GitHub limits concurrent requests from the same user with its secondary rate limit, so this is
+// kept small, within the range where it is still faster than fetching one at a time.
 const pushFetchConcurrency = 4
 
-// push はブランチへの 1 回の push。
+// push is a single push to a branch.
 type push struct {
-	After string // push 後の head のコミット
+	After string // the head commit after the push
 	At    time.Time
 }
 
-// branchKey は push を取得するブランチ。
+// branchKey is a branch whose pushes are fetched.
 type branchKey struct {
 	repo string // owner/name
-	ref  string // ブランチ名
+	ref  string // branch name
 }
 
 func branchOf(item Item) branchKey {
 	return branchKey{repo: item.headRepo, ref: item.headRef}
 }
 
-// branchPushes は、ブランチの最新のコミットが newestCommit だったときに取得した push。
+// branchPushes are the pushes fetched when the latest commit on the branch was newestCommit.
 type branchPushes struct {
 	newestCommit string
 	pushes       []push
 }
 
-// needsPushTimes は、PR に push の時刻で置き換えるコミットがあり、push を取得できるかを返す。
-// issue は head ブランチを持たないため、ここで false になる。
+// needsPushTimes reports whether the PR has commits whose times should be replaced with push
+// times and whether its pushes can be fetched.
+// An issue has no head branch, so it returns false here.
 func needsPushTimes(item Item) bool {
 	if item.headRepo == "" || item.headRef == "" {
 		return false
@@ -52,8 +54,9 @@ func needsPushTimes(item Item) bool {
 	return slices.ContainsFunc(item.Events, func(ev Event) bool { return ev.Type == EventCommitted })
 }
 
-// newestCommitID は PR のコミットのうち committedDate が最も新しいものの oid を返す。
-// applyPushTimes と同じく committedDate 順をブランチ上の順として扱い、これを head とみなす。
+// newestCommitID returns the oid of the PR's commit with the newest committedDate.
+// Like applyPushTimes, it treats committedDate order as the order on the branch, and regards
+// this commit as the head.
 func newestCommitID(item Item) string {
 	for _, ev := range slices.Backward(item.Events) {
 		if ev.Type == EventCommitted {
@@ -63,7 +66,7 @@ func newestCommitID(item Item) string {
 	return ""
 }
 
-// fetchPushes は repo の ref ブランチへの push を古い順に返す。
+// fetchPushes returns the pushes to the ref branch of repo, oldest first.
 func fetchPushes(ctx context.Context, rest *api.RESTClient, repo, ref string) ([]push, error) {
 	query := url.Values{}
 	query.Set("ref", "refs/heads/"+ref)
@@ -79,8 +82,9 @@ func fetchPushes(ctx context.Context, rest *api.RESTClient, repo, ref string) ([
 	var pushes []push
 	for _, a := range activities {
 		switch a.ActivityType {
-		// git push -u のようにブランチを作った push は branch_creation として記録されるが、
-		// コミットを含むため push の境界として扱う。外すと、そのコミットが次の push に数えられる。
+		// A push that created the branch, as with git push -u, is recorded as branch_creation, but
+		// it contains commits, so it is treated as a push boundary. Leaving it out would count
+		// those commits toward the next push.
 		case "push", "force_push", "branch_creation":
 			pushes = append(pushes, push{After: a.After, At: a.Timestamp})
 		}
@@ -89,13 +93,16 @@ func fetchPushes(ctx context.Context, rest *api.RESTClient, repo, ref string) ([
 	return pushes, nil
 }
 
-// applyPushTimes は、各コミットの時刻を、そのコミットを含む最初の push の時刻に置き換える。
-// push 後の head より前にあり、それより前の push に含まれていないコミットを、その push に含まれたとみなす。
+// applyPushTimes replaces the time of each commit with the time of the first push that contains
+// it. A commit at or before the head after a push, and not contained in any earlier push, is
+// regarded as contained in that push.
 //
-// コミットの並びは committedDate 順をブランチ上の順として扱う。
-// rebase や cherry-pick でも committedDate はその操作の時刻になるため、通常は一致する。
+// Commits are ordered by treating committedDate order as the order on the branch.
+// Even with rebase or cherry-pick, committedDate becomes the time of that operation, so the two
+// orders usually match.
 //
-// どの push にも割り当てられなかったコミットには IsPushTimeUnknown を立て、すべて置き換えられたかを返す。
+// It sets IsPushTimeUnknown on commits not assigned to any push, and reports whether all of them
+// were replaced.
 func applyPushTimes(item *Item, pushes []push) (isComplete bool) {
 	var commits []*Event
 	for i := range item.Events {
@@ -103,7 +110,7 @@ func applyPushTimes(item *Item, pushes []push) (isComplete bool) {
 			commits = append(commits, &item.Events[i])
 		}
 	}
-	next := 0 // まだどの push にも割り当てていない最初のコミット
+	next := 0 // the first commit not yet assigned to any push
 	for _, p := range pushes {
 		head := slices.IndexFunc(commits, func(ev *Event) bool { return ev.ID == p.After })
 		if head < next {

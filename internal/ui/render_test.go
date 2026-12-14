@@ -18,7 +18,7 @@ import (
 
 var jst = time.FixedZone("JST", 9*60*60)
 
-// timeAt はテストの基準日（2026-11-20 JST）の hh:mm を返す。
+// timeAt returns hh:mm on the tests' reference date (2026-11-20 JST).
 func timeAt(hh, mm int) time.Time {
 	return time.Date(2026, 11, 20, hh, mm, 0, 0, jst)
 }
@@ -37,7 +37,8 @@ func ev(t github.EventType, actor string, hh, mm int) github.Event {
 	return github.Event{Type: t, Actor: actor, At: timeAt(hh, mm)}
 }
 
-// renderBatch は 1 件の Batch を未読として描画する。opts.IsTUI が false なら -dump と同じく左端の欄を付けない。
+// renderBatch renders a single Batch as unread. If opts.IsTUI is false, it omits the left gutter,
+// as -dump does.
 func renderBatch(b timeline.Batch, opts RenderOptions) string {
 	return RenderBatches([]timeline.Batch{b}, 0, opts)
 }
@@ -74,7 +75,7 @@ func TestEventKindOf_LabelsByKindAndCount(t *testing.T) {
 		{github.EventAssigned, 1, "assigned"},
 		{github.EventReferenced, 1, "referenced"},
 		{github.EventUpdated, 1, "updated"},
-		{github.EventType(-1), 1, "updated"}, // 表に無い種類
+		{github.EventType(-1), 1, "updated"}, // a type not in the table
 	}
 	for _, tt := range tests {
 		if got := eventKindOf(tt.typ).label(tt.count); got != tt.want {
@@ -107,7 +108,8 @@ func TestRenderBatches_CollapsesOnlyCountedAndTargetedKinds(t *testing.T) {
 }
 
 func TestRenderBatches_CollapsedTargetsShownOnce(t *testing.T) {
-	// 依頼、取り消し、再依頼を 1 回のポーリングの間に行うと、同じ依頼先へのイベントが続けて取れる
+	// Requesting, cancelling, and re-requesting a review within one poll fetches consecutive
+	// events for the same requested reviewer
 	request := ev(github.EventReviewRequested, "alice", 13, 0)
 	request.Target = "bob"
 	again := ev(github.EventReviewRequested, "alice", 13, 2)
@@ -132,7 +134,7 @@ func TestRenderBatches_ShowsReferenceSourceWithRepoOnlyFromOtherRepo(t *testing.
 	samePR.Source = &github.Ref{Kind: github.KindPullRequest, Repo: "o/r", Number: 9}
 	otherIssue := ev(github.EventReferenced, "alice", 13, 1)
 	otherIssue.Source = &github.Ref{Kind: github.KindIssue, Repo: "x/y", Number: 3}
-	unknown := ev(github.EventReferenced, "bob", 13, 2) // 参照元を読めなかった
+	unknown := ev(github.EventReferenced, "bob", 13, 2) // the reference source could not be read
 	b := timeline.Batch{
 		CheckedAt: timeAt(14, 5),
 		Entries:   []timeline.Entry{entry(samePR, otherIssue, unknown)},
@@ -187,7 +189,7 @@ func TestRenderBatches_GroupsEventsByItemNewestFirst(t *testing.T) {
 	got := ansi.Strip(renderBatch(b, RenderOptions{Viewer: "me"}))
 	want := strings.Join([]string{
 		"--- 14:05 ---",
-		"o/r PR#7 Add feature", // 最新のイベントが新しい PR / issue が上
+		"o/r PR#7 Add feature", // the PR / issue with the newer latest event comes first
 		"  14:00 approved alice",
 		"  13:51 pushed 2 commits me",
 		"o/r IS#8 Bug",
@@ -243,13 +245,13 @@ func TestRenderBatches_DateShownWhenDayChanges(t *testing.T) {
 	got := ansi.Strip(RenderBatches([]timeline.Batch{{CheckedAt: prev}, b}, 0, RenderOptions{Viewer: "me"}))
 	want := strings.Join([]string{
 		"--- 11/20 00:03 ---",
-		// 誰の操作か分からない EventUpdated は、行った人を "-" で出す
+		// An EventUpdated by an unknown actor shows the actor as "-"
 		"o/r PR#7 Add feature",
 		"  14:00 updated -",
 		"o/r PR#7 Add feature",
 		"  11/19 23:59 commented alice",
 		"",
-		"--- 23:58 ---", // 最も古い Batch には比べる日付が無いので、日付を出さない
+		"--- 23:58 ---", // the oldest Batch has no date to compare with, so no date is shown
 	}, "\n")
 	if got != want {
 		t.Errorf("RenderBatches =\n%s\nwant\n%s", got, want)
@@ -257,7 +259,7 @@ func TestRenderBatches_DateShownWhenDayChanges(t *testing.T) {
 }
 
 func TestRenderBatches_SameMinuteEventsNewestFirstAndEmptyTargetOmitted(t *testing.T) {
-	requested := ev(github.EventReviewRequested, "alice", 13, 0) // 依頼先が取れなかった（Target が空）
+	requested := ev(github.EventReviewRequested, "alice", 13, 0) // requested reviewer not fetched (empty Target)
 	assigned := ev(github.EventAssigned, "alice", 13, 0)
 	assigned.Target = "alice"
 	b := timeline.Batch{
@@ -306,7 +308,7 @@ func TestRenderBatches_ShowURLAddsURLLineUnderHeader(t *testing.T) {
 		"o/r PR#7 Add feature",
 		"  " + itemURL,
 		"  14:00 approved alice",
-		"o/r PR#8 Add feature", // URL が取れなかった分は URL の行を出さない
+		"o/r PR#8 Add feature", // no URL line for an item whose URL could not be fetched
 		"  13:55 commented bob",
 	}, "\n")
 	if got != want {
@@ -321,8 +323,8 @@ func TestRenderBatches_WithoutShowURLHasNoURLLine(t *testing.T) {
 	}
 }
 
-// splitHyperlink は line を、url へのリンクより前・リンクの中・リンクより後ろに分ける。
-// リンクが無い、または閉じていなければ ok が false になる。
+// splitHyperlink splits line into the parts before, inside, and after the link to url.
+// ok is false if there is no link or it is not closed.
 func splitHyperlink(line, url string) (before, inside, after string, ok bool) {
 	before, rest, found := strings.Cut(line, ansi.SetHyperlink(url))
 	if !found {
@@ -338,7 +340,8 @@ func TestRenderBatches_HyperlinksRepoAndNumber(t *testing.T) {
 		actor string
 	}{
 		{"others acted", "alice"},
-		// 自分の操作だけの見出しは色を落として薄くするので、それでもリンクが残ることを確かめる
+		// A header with only the viewer's own actions is drained of color and made faint, so check
+		// that the link survives anyway
 		{"only viewer acted", "me"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -352,7 +355,7 @@ func TestRenderBatches_HyperlinksRepoAndNumber(t *testing.T) {
 			if !ok || ansi.Strip(before) != "▐ ● " || ansi.Strip(inside) != "o/r PR#7" || ansi.Strip(after) != " Add feature" {
 				t.Errorf("header %q: want only %q linked to %s", lines[1], "o/r PR#7", itemURL)
 			}
-			// URL の行は欄と字下げを除いた URL の部分だけをリンクにする
+			// On the URL line, only the URL itself is linked, not the gutter or the indent
 			before, inside, after, ok = splitHyperlink(lines[2], itemURL)
 			if !ok || ansi.Strip(before) != "▐ │ "+eventIndent || ansi.Strip(inside) != itemURL || after != "" {
 				t.Errorf("URL line %q: want only the URL linked", lines[2])
@@ -364,11 +367,13 @@ func TestRenderBatches_HyperlinksRepoAndNumber(t *testing.T) {
 	}
 }
 
-// underlineSGR は下線を含む SGR。lipgloss は下線を色や太字と 1 つの SGR にまとめて出す（\x1b[1;4;38;5;42m など）。
+// underlineSGR matches an SGR that includes underline. lipgloss emits underline combined with
+// color and bold in a single SGR (such as \x1b[1;4;38;5;42m).
 var underlineSGR = regexp.MustCompile(`\x1b\[(?:[0-9:]*;)*4(?:;[0-9:]*)*m`)
 
 func TestRenderBatches_LinkedTextIsUnderlined(t *testing.T) {
-	// テストの実行環境は色を出さない設定になり、下線も出なくなるため、色を出す設定に切り替える
+	// The test environment is set up to emit no color, which also suppresses underlines, so
+	// switch to emitting color
 	useANSI256(t)
 
 	b := timeline.Batch{
@@ -376,12 +381,12 @@ func TestRenderBatches_LinkedTextIsUnderlined(t *testing.T) {
 		Entries:   []timeline.Entry{entryWithURL(ev(github.EventApproved, "alice", 14, 0))},
 	}
 	linked := strings.Split(renderBatch(b, RenderOptions{Viewer: "me", ShowURL: true, IsTUI: true}), "\n")
-	for _, line := range linked[1:3] { // 見出し行と URL の行
+	for _, line := range linked[1:3] { // the header line and the URL line
 		_, inside, after, ok := splitHyperlink(line, itemURL)
 		if !ok || !underlineSGR.MatchString(inside) {
 			t.Errorf("linked part of %q is not underlined", line)
 		}
-		// 見出しのタイトルなど、リンクの外には下線を引かない
+		// Text outside the link, such as the header's title, is not underlined
 		if underlineSGR.MatchString(after) {
 			t.Errorf("text after the link in %q is underlined", line)
 		}
@@ -390,7 +395,7 @@ func TestRenderBatches_LinkedTextIsUnderlined(t *testing.T) {
 		t.Errorf("event line %q is underlined", event)
 	}
 
-	// -dump のようにリンクにしないときは、下線も引かない
+	// When nothing is linked, as in -dump, nothing is underlined either
 	for _, line := range strings.Split(renderBatch(b, RenderOptions{Viewer: "me", ShowURL: true}), "\n") {
 		if underlineSGR.MatchString(line) {
 			t.Errorf("line %q is underlined without IsTUI", line)
@@ -400,7 +405,7 @@ func TestRenderBatches_LinkedTextIsUnderlined(t *testing.T) {
 
 func TestRenderBatches_NoHyperlinksUnlessRequested(t *testing.T) {
 	b := timeline.Batch{CheckedAt: timeAt(14, 5), Entries: []timeline.Entry{entryWithURL()}}
-	// -dump の出力にエスケープシーケンスを混ぜない
+	// No escape sequences are mixed into the -dump output
 	if got := renderBatch(b, RenderOptions{Viewer: "me", ShowURL: true}); strings.Contains(got, "\x1b]8;") {
 		t.Errorf("RenderBatches has a hyperlink without IsTUI:\n%q", got)
 	}
@@ -409,7 +414,8 @@ func TestRenderBatches_NoHyperlinksUnlessRequested(t *testing.T) {
 func TestRenderBatches_TruncatedHeaderKeepsHyperlinkClosed(t *testing.T) {
 	b := timeline.Batch{CheckedAt: timeAt(14, 5), Entries: []timeline.Entry{entryWithURL()}}
 	got := RenderBatches([]timeline.Batch{b}, 1, RenderOptions{Viewer: "me", Width: 12, IsTUI: true})
-	// 欄の 4 桁を除いた 8 桁に切り詰めると、リンクの途中（"o/r PR#…"）で切れる
+	// Truncating to the 8 columns left after the 4-column gutter cuts in the middle of the link
+	// ("o/r PR#…")
 	header := strings.Split(got, "\n")[1]
 	if _, _, _, ok := splitHyperlink(header, itemURL); !ok {
 		t.Errorf("truncated header %q does not keep the hyperlink closed", header)
@@ -441,7 +447,8 @@ func TestRenderBatches_GraphAndUnreadMarkerAtLeftEdge(t *testing.T) {
 
 	got := ansi.Strip(RenderBatches([]timeline.Batch{batchAt(11, 45), newer}, 1, RenderOptions{Viewer: "me", IsTUI: true}))
 	want := strings.Join([]string{
-		// 区切り行は丸と罫線の列から書き始め、新着の印の列には入らない
+		// The separator line starts at the column of the dot and rule, not in the column of the
+		// new-event marker
 		"▐ --- 11:50 ---",
 		"▐ ● o/r PR#7 Add feature",
 		"▐ │   11:49 commented alice",
@@ -460,7 +467,8 @@ func TestRenderBatches_GraphAndUnreadMarkerAtLeftEdge(t *testing.T) {
 func TestRenderBatches_TruncatesIncludingMarker(t *testing.T) {
 	for _, width := range []int{1, 12} {
 		for _, line := range strings.Split(RenderBatches([]timeline.Batch{batchAt(11, 45)}, 0, RenderOptions{Viewer: "me", Width: width, IsTUI: true}), "\n") {
-			// 極端に狭い端末では、欄の 4 桁に加えて本文を 1 桁（省略記号）だけ残すため、その分まで許す
+			// On extremely narrow terminals, 1 column of body text (the ellipsis) is kept in
+			// addition to the 4-column gutter, so allow up to that much
 			if w := ansi.StringWidth(line); w > max(width, 5) {
 				t.Errorf("width %d: line %q width = %d", width, ansi.Strip(line), w)
 			}
@@ -473,7 +481,8 @@ func TestBatchRenderCache_RendersOnlyNewBatches(t *testing.T) {
 	var c batchRenderCache
 	c.render([]timeline.Batch{batchAt(11, 45)}, 0, opts)
 
-	// 描画済みの Batch は中身を見直さないことを、中身を差し替えた Batch で確かめる
+	// Use a Batch whose contents were replaced to check that an already rendered Batch's
+	// contents are not re-examined
 	changed := batchAt(11, 45)
 	changed.Entries[0].Item.Title = "Changed"
 	added := batchAt(11, 50)
@@ -493,7 +502,8 @@ func TestBatchRenderCache_KeepsRenderedBatchesOnResizeAndMarkRead(t *testing.T) 
 	var c batchRenderCache
 	c.render([]timeline.Batch{batchAt(11, 45)}, 0, opts)
 
-	// 描画済みの Batch は中身を見直さないことを、中身を差し替えた Batch で確かめる
+	// Use a Batch whose contents were replaced to check that an already rendered Batch's
+	// contents are not re-examined
 	changed := batchAt(11, 45)
 	changed.Entries[0].Item.Title = "Changed"
 	batches := []timeline.Batch{changed}
@@ -520,14 +530,14 @@ func TestBatchRenderCache_KeepsRenderedBatchesOnResizeAndMarkRead(t *testing.T) 
 }
 
 func TestRenderBatches_ViewerEventLineIsOnlyFaint(t *testing.T) {
-	// テストの実行環境は色を出さない設定になるため、色を出す設定に切り替える
+	// The test environment is set up to emit no color, so switch to emitting color
 	useANSI256(t)
 
 	request := ev(github.EventReviewRequested, "me", 14, 0)
 	request.Target = "alice"
 	b := timeline.Batch{CheckedAt: timeAt(14, 5), Entries: []timeline.Entry{entry(request)}}
 	event := strings.Split(renderBatch(b, RenderOptions{Viewer: "me"}), "\n")[2]
-	// 時刻・アクション・ユーザーごとの色を付けず、行全体を 1 つの faint で囲む
+	// No separate colors for the time, action, and user; the whole line is wrapped in one faint
 	if want := faintStyle.Render("  14:00 review requested me → alice"); event != want {
 		t.Errorf("viewer's event line = %q, want %q", event, want)
 	}
@@ -543,7 +553,7 @@ func TestRenderBatches_BotIconOnlyInTUI(t *testing.T) {
 		want  []string
 	}{
 		{"TUI", true, []string{"▐ │   14:01 approved alice", "▐ │   14:00 commented 🤖renovate"}},
-		// -dump の出力の形は変えない
+		// The -dump output format is unchanged
 		{"dump", false, []string{"  14:01 approved alice", "  14:00 commented renovate"}},
 	}
 	for _, tt := range tests {
@@ -575,8 +585,9 @@ func TestBatchRenderCache_MatchesUncachedRenderWhenReadStateOrOptionsChange(t *t
 	}
 }
 
-// useANSI256 は、テストの間だけ lipgloss が 256 色で色を出すようにする。
-// テストの実行環境は色を出さない設定になり、色や下線、反転表示を見分けられないため。
+// useANSI256 makes lipgloss emit 256 colors for the duration of the test, because the test
+// environment is set up to emit no color, making color, underline, and reverse video
+// indistinguishable.
 func useANSI256(t *testing.T) {
 	t.Helper()
 	prevProfile := lipgloss.ColorProfile()
@@ -584,7 +595,7 @@ func useANSI256(t *testing.T) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
 }
 
-// openPR は o/r の、自分が作った open な PR を作る。
+// openPR creates an open PR in o/r authored by the viewer.
 func openPR(number int, title string, updatedAt time.Time) github.OpenPullRequest {
 	item := entry().Item
 	item.Number, item.Title, item.UpdatedAt = number, title, updatedAt
@@ -592,19 +603,19 @@ func openPR(number int, title string, updatedAt time.Time) github.OpenPullReques
 	return github.OpenPullRequest{Item: item, Involvement: github.InvolvementAuthor}
 }
 
-// involvedPR は openPR の、一覧に載った理由を involvement に変えたもの。
+// involvedPR is openPR with the reason it is listed changed to involvement.
 func involvedPR(number int, updatedAt time.Time, involvement github.Involvement) github.OpenPullRequest {
 	pr := openPR(number, fmt.Sprintf("PR %d", number), updatedAt)
 	pr.Involvement = involvement
 	return pr
 }
 
-// openPullRequestsOf は items だけがヒットした一覧を作る。
+// openPullRequestsOf creates a list in which only items were hit.
 func openPullRequestsOf(items ...github.OpenPullRequest) github.OpenPullRequests {
 	return github.OpenPullRequests{TotalCount: len(items), Items: items}
 }
 
-// renderListAt1405 は 14:05 に取得した prs を、同じ 14:05 を基準に描画する。
+// renderListAt1405 renders prs fetched at 14:05, relative to that same 14:05.
 func renderListAt1405(prs github.OpenPullRequests, opts RenderOptions) string {
 	return renderOpenPullRequests(openPullRequestList{prs: prs, checkedAt: timeAt(14, 5), now: timeAt(14, 5)}, opts)
 }
@@ -612,7 +623,7 @@ func renderListAt1405(prs github.OpenPullRequests, opts RenderOptions) string {
 func TestRenderOpenPullRequests_AlignsTimeAndReasonColumns(t *testing.T) {
 	prs := openPullRequestsOf(
 		involvedPR(4, timeAt(14, 3), github.InvolvementAuthor),
-		involvedPR(3, timeAt(-1, 59), github.InvolvementReviewRequested), // 同じ月の前日 23:59
+		involvedPR(3, timeAt(-1, 59), github.InvolvementReviewRequested), // previous day 23:59, same month
 		involvedPR(2, time.Date(2026, 10, 2, 9, 0, 0, 0, jst), github.InvolvementAssigned),
 		involvedPR(1, time.Date(2025, 12, 30, 9, 0, 0, 0, jst), github.InvolvementReviewed),
 	)
@@ -746,7 +757,7 @@ func TestRenderOpenPullRequests_ShowURL(t *testing.T) {
 	want := strings.Join([]string{
 		"1 open pull request · as of 14:05",
 		"        14:00  yours      o/r PR#1 Only",
-		"                          https://github.com/o/r/pull/1", // 見出しの書き出しにそろえる
+		"                          https://github.com/o/r/pull/1", // aligned with the header's start
 	}, "\n")
 	if got != want {
 		t.Errorf("renderOpenPullRequests =\n%s\nwant\n%s", got, want)
@@ -788,7 +799,7 @@ func TestRenderOpenPullRequests_DraftHeaderIsGray(t *testing.T) {
 		t.Errorf("line %q does not have the draft repository in gray %q", line, want)
 	}
 
-	// リンクにしたときも、下線を引いたまま灰色にする
+	// When linked, it is still grayed out while keeping the underline
 	linked := strings.Split(renderListAt1405(prs, RenderOptions{IsTUI: true}), "\n")[1]
 	if want := draftStyle.Underline(true).Render("o/r"); !strings.Contains(linked, want) {
 		t.Errorf("line %q does not have the linked draft repository in gray %q", linked, want)
@@ -805,7 +816,8 @@ func TestRenderOpenPullRequests_TruncatesToWidth(t *testing.T) {
 }
 
 func TestFormatUpdatedAt_UpdateAfterTheFetchStartedIsClock(t *testing.T) {
-	// 取得を月末の 23:59:59 に始め、応答までの間に翌月 1 日に更新された
+	// The fetch started at 23:59:59 on the last day of the month, and the item was updated on the
+	// 1st of the next month before the response arrived
 	now := time.Date(2026, 11, 30, 23, 59, 59, 0, jst)
 	if got := formatUpdatedAt(time.Date(2026, 12, 1, 0, 0, 2, 0, jst), now); got != "00:00" {
 		t.Errorf("formatUpdatedAt = %q, want %q (just updated)", got, "00:00")

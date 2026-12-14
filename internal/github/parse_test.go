@@ -70,7 +70,7 @@ func TestConvertEvent_MarksBotActor(t *testing.T) {
 		{"review by bot", `{"__typename": "PullRequestReview", "submittedAt": "2026-11-20T01:00:00Z", "author": {"__typename": "Bot", "login": "copilot-pull-request-reviewer"}}`, true},
 		{"merged by bot", `{"__typename": "MergedEvent", "actor": {"__typename": "Bot", "login": "github-actions"}}`, true},
 		{"merged by user", `{"__typename": "MergedEvent", "actor": {"__typename": "User", "login": "alice"}}`, false},
-		// bot のコミットは author.user が null になり、git の author 名だけが残る
+		// A bot's commit has a null author.user, leaving only the git author name
 		{"commit by bot", `{"__typename": "PullRequestCommit", "commit": {"author": {"name": "dependabot[bot]", "user": null}}}`, true},
 		{"commit by user", `{"__typename": "PullRequestCommit", "commit": {"author": {"name": "Alice", "user": {"login": "alice"}}}}`, false},
 		{"commit by unlinked author", `{"__typename": "PullRequestCommit", "commit": {"author": {"name": "Alice", "user": null}}}`, false},
@@ -131,8 +131,8 @@ func TestStripControl_ReplacesWhitespaceControlsWithSpace(t *testing.T) {
 		{"Fix\tlogin", "Fix login"},
 		{"Fix\nlogin", "Fix login"},
 		{"Fix\r\nlogin", "Fix  login"},
-		{"Fix\x1b[31mlogin\x7f", "Fix[31mlogin"}, // 空白類以外の制御文字は除く
-		{"\v\f", ""},                             // 空白類でも \t \n \r 以外は除く
+		{"Fix\x1b[31mlogin\x7f", "Fix[31mlogin"}, // control characters other than whitespace are removed
+		{"\v\f", ""},                             // whitespace other than \t \n \r is also removed
 	}
 	for _, tt := range tests {
 		if got := stripControl(tt.in); got != tt.want {

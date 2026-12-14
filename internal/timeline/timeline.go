@@ -1,4 +1,5 @@
-// Package timeline は検索結果を表示済みの内容と突き合わせ、新しい更新だけを取り出す。
+// Package timeline compares search results against what has already been shown and extracts
+// only the new updates.
 package timeline
 
 import (
@@ -8,95 +9,104 @@ import (
 	"github.com/ToshihitoKon/gh-timeline/internal/github"
 )
 
-// searchLagOverlap は前回のポーリング開始時刻からさかのぼって検索する幅。
+// searchLagOverlap is how far back before the previous poll's start time the search reaches.
 //
-// GitHub の検索インデックスは更新から数分遅れて反映されることがあり、
-// 前回の開始時刻ちょうどから検索すると、その間に更新された PR / issue を取りこぼす。
-// 重複して取れた分は Tracker が表示済みのイベントの ID と比べて捨てるため、
-// 幅を広めに取っても二重に表示されることはない。
+// GitHub's search index can reflect an update several minutes late, so searching from exactly
+// the previous start time misses PRs / issues updated in between. Duplicates fetched this way are
+// discarded by Tracker by comparing them with the IDs of already shown events, so a wider window
+// never causes double display.
 const searchLagOverlap = 10 * time.Minute
 
-// seenRetention は、検索範囲の始点よりどれだけ前に更新された PR / issue まで表示済みの記録を残すか。
+// seenRetention is how far before the search range's start a PR / issue may have been updated
+// and still keep its record of already shown content.
 //
-// 始点ちょうどで捨てないのは、検索の updated: が検索インデックス上の時刻で絞り込み、
-// 応答の updatedAt と一致する保証がないため。始点の直前で捨てた PR / issue が検索に返ってくると、
-// 初めて見るものとして扱い、その回の始点以降の表示済みのイベントをもう一度出すことになる。
-// 1 時間は searchLagOverlap より十分大きい幅として選んだ。残す件数はポーリング数回分の検索結果程度にとどまる。
+// Records are not dropped exactly at the start because the search's updated: filters by the time
+// in the search index, which is not guaranteed to match updatedAt in the response. If a PR /
+// issue dropped just before the start comes back in a search, it is treated as never seen, and
+// already shown events since that poll's start are shown again.
+// One hour was chosen as a window well larger than searchLagOverlap. The number of records kept
+// stays around a few polls' worth of search results.
 const seenRetention = time.Hour
 
-// Entry は 1 回のポーリングで見つかった、1 つの PR / issue の更新。
+// Entry is the update to one PR / issue found in one poll.
 type Entry struct {
-	// Item は Events を空にしたもの。Entry は履歴として残り続けるため、表示しない取得済みのイベントまで持たない。
+	// Item is the item with Events emptied. Entry stays around as history, so it does not keep
+	// fetched events that are not shown.
 	Item github.Item
-	// Events はまだ表示していないイベント（古い順、1 件以上）。
-	// タイトル・本文の編集やラベル変更のように、取得対象外の操作だけで
-	// 更新された場合は、updatedAt の時刻の EventUpdated 1 件になる。
+	// Events are the events not shown yet (oldest first, at least one).
+	// When the item was updated only by operations that are not fetched, such as editing the
+	// title or body or changing labels, this is a single EventUpdated at the updatedAt time.
 	Events []github.Event
 }
 
-// shownAt は Entry を並べる時刻。Events は古い順なので、最後のイベントが最も新しい。
+// shownAt is the time Entry is sorted by. Events are oldest first, so the last event is the
+// newest.
 func (e Entry) shownAt() time.Time {
 	return e.Events[len(e.Events)-1].At
 }
 
-// Batch は 1 回のポーリングで見つかった更新のまとまり。
+// Batch is the set of updates found in one poll.
 type Batch struct {
 	CheckedAt time.Time
-	Entries   []Entry // 表示するイベントの新しい順
+	Entries   []Entry // newest first by the events shown
 }
 
-// Tracker は表示済みの更新を覚えておき、新しい更新だけを Batch にする。
+// Tracker remembers already shown updates and puts only new updates into a Batch.
 type Tracker struct {
-	// firstSince は初回のポーリングで検索する範囲の始点。以後のポーリングもこれより前は検索しない。
+	// firstSince is the start of the range searched on the first poll. Later polls never search
+	// before it either.
 	firstSince time.Time
-	// seen は PR / issue の Key ごとの、表示済みの内容。
+	// seen is the already shown content per PR / issue Key.
 	seen map[string]*seenItem
-	// lastStartedAt は直近に成功したポーリングの開始時刻。
-	// 失敗したポーリングでは進めないため、次の検索範囲が失敗した回の分も含む。
+	// lastStartedAt is the start time of the most recent successful poll.
+	// A failed poll does not advance it, so the next search range also covers the failed one.
 	lastStartedAt time.Time
 }
 
-// seenItem は 1 つの PR / issue について、表示済みの内容。
+// seenItem is the already shown content of one PR / issue.
 type seenItem struct {
-	// firstSince は、初めて見たポーリングの検索範囲の始点。
+	// firstSince is the start of the search range of the poll that first saw the item.
 	firstSince time.Time
-	// updatedAt はこれまでに見た updatedAt の最大値。
-	// イベントを伴わない更新（タイトルの編集など）を見分けるためだけに使う。
+	// updatedAt is the largest updatedAt seen so far.
+	// It is used only to detect updates without events (such as a title edit).
 	updatedAt time.Time
-	// eventIDs は取得したイベントの ID。検索範囲の始点より前で表示しなかったものも含め、
-	// 次のポーリングで新着として出さないようにする。
-	// ただし push の時刻が分からず表示しなかったコミットは含めない。後のポーリングで push の時刻が取れ、
-	// 始点以降に push されたと分かったときに出すため。
+	// eventIDs are the IDs of fetched events, including ones before the search range's start
+	// that were not shown, so that the next poll does not show them as new.
+	// Commits not shown because their push time was unknown are not included, so that they can
+	// be shown when a later poll gets the push time and finds they were pushed after the start.
 	eventIDs map[string]bool
 }
 
-// NewTracker は Tracker を作る。firstSince は初回のポーリングで検索する範囲の始点。
+// NewTracker creates a Tracker. firstSince is the start of the range searched on the first poll.
 //
-// 初回の始点を最初のポーリングの開始時に決めないのは、初回が失敗して取り直すたびに
-// 始点が後ろへずれ、失敗していた間の更新を取りこぼすため。
+// The first start is not decided when the first poll starts, because then each time the first
+// poll fails and is retried the start would shift later, missing updates made while it was
+// failing.
 func NewTracker(firstSince time.Time) *Tracker {
 	return &Tracker{firstSince: firstSince.Truncate(time.Second), seen: map[string]*seenItem{}}
 }
 
-// FirstSince は初回のポーリングで検索する範囲の始点を返す。
+// FirstSince returns the start of the range searched on the first poll.
 func (t *Tracker) FirstSince() time.Time {
 	return t.firstSince
 }
 
-// Since は次のポーリングで検索する範囲の始点を返す。
+// Since returns the start of the range searched on the next poll.
 //
-// 検索は updated:>= に秒単位の時刻を渡すため、イベントの時刻と比べる始点も秒に切り詰めて検索と揃える。
+// The search passes a time in whole seconds to updated:>=, so the start compared with event
+// times is also truncated to seconds to match the search.
 func (t *Tracker) Since() time.Time {
 	since := t.lastStartedAt.Add(-searchLagOverlap).Truncate(time.Second)
-	// 成功したポーリングがまだ無く lastStartedAt がゼロのときも、ここで初回の始点になる。
-	// -since が searchLagOverlap より短いときに切り上げないと、初回の始点より前の更新を新着として出してしまう。
+	// When no poll has succeeded yet and lastStartedAt is zero, this also yields the first start.
+	// Without clamping up here when -since is shorter than searchLagOverlap, updates from before
+	// the first start would be shown as new.
 	if since.Before(t.firstSince) {
 		return t.firstSince
 	}
 	return since
 }
 
-// Apply は p のポーリングの検索結果から、新しい更新を取り出す。
+// Apply extracts the new updates from the search results of poll p.
 func (t *Tracker) Apply(p Poll, items []github.Item) Batch {
 	batch := Batch{CheckedAt: p.StartedAt}
 	for _, item := range items {
@@ -110,8 +120,8 @@ func (t *Tracker) Apply(p Poll, items []github.Item) Batch {
 	return batch
 }
 
-// newEntry は item のまだ表示していない更新を Entry にし、表示済みとして覚える。
-// 表示する更新が無ければ ok=false を返す。
+// newEntry turns the not yet shown updates of item into an Entry and remembers them as already
+// shown. It returns ok=false if there is no update to show.
 func (t *Tracker) newEntry(item github.Item, since time.Time) (entry Entry, ok bool) {
 	key := item.Key()
 	s, isSeen := t.seen[key]
@@ -145,21 +155,23 @@ func (t *Tracker) newEntry(item github.Item, since time.Time) (entry Entry, ok b
 	return Entry{Item: item, Events: events}, true
 }
 
-// isNewEvent は ev を新着として出すかを返す。
+// isNewEvent reports whether ev should be shown as new.
 //
-// ID をまだ見ておらず、初めて見たときの検索範囲の始点以降のイベントを出す。
-// 表示済みの PR / issue でも始点で絞るのは、取得するのは直近 10 件だけで、コメントの削除や
-// force push で消えたコミットの分だけ、それより古いイベントが取得範囲に入ってくるため。
+// It shows events whose ID has not been seen yet and that are at or after the start of the
+// search range in which the item was first seen. Already shown PRs / issues are also filtered by
+// that start because only the latest 10 events are fetched, so for each deleted comment or each
+// commit removed by a force push, an older event enters the fetched range.
 func isNewEvent(ev github.Event, s *seenItem) bool {
 	if s.eventIDs[ev.ID] {
 		return false
 	}
-	// After で比べないのは、検索の updated:>= が始点ちょうどに更新された PR / issue も返すため。
-	// After では、その PR / issue のイベントが落ちて "updated -" だけが出る。
+	// Not compared with After, because the search's updated:>= also returns PRs / issues updated
+	// exactly at the start. With After, that PR / issue's events would be dropped and only
+	// "updated -" would be shown.
 	return !ev.At.Before(s.firstSince)
 }
 
-// forgetBefore は updatedAt が threshold より前の PR / issue の記録を捨てる。
+// forgetBefore discards the records of PRs / issues whose updatedAt is before threshold.
 func (t *Tracker) forgetBefore(threshold time.Time) {
 	for key, s := range t.seen {
 		if s.updatedAt.Before(threshold) {
