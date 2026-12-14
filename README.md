@@ -15,7 +15,7 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
   ● owner/repo PR#123 Add feature
   │   13:59 commented (2) bob
   │   13:58 approved alice
-↑/↓: scroll  g/G: top/bottom  space: mark read  tab: switch  r: refresh  q: quit
+g/G: top/bottom  space: mark read  c: compress  tab: switch  r: refresh  q: quit
 ```
 
 ## What it shows
@@ -82,7 +82,7 @@ gh-timeline — @you                       checked 14:05 · next 14:10 · every 
    2024/12/07  assigned   owner/other PR#3 Draft idea
   ...
   and 4 more
-↑/↓: scroll  g/G: top/bottom  tab: switch  r: refresh  q: quit
+g/G: top/bottom  c: compress  tab: switch  r: refresh  q: quit
 ```
 
 - `as of 14:05`: when the list was fetched. The date is added if it was on another day
@@ -161,10 +161,14 @@ gh timeline -dump
   - What the first successful poll finds on startup starts out as read.
 - `Tab`: switch between the timeline and the list of open pull requests
   - Each keeps its own scroll position.
+- `c`: turn compress mode on or off. It starts off, and `compressed` appears after the tabs while it is on
+  - The timeline hides pull requests and issues that are now merged or closed, including their earlier activity from while they were open. Blocks left empty are hidden too.
+  - The list of open pull requests shows only those highlighted in the reason column: `requested`, and `team` while no one has reviewed it. The first line shows how many of them there are, such as `2 of 54 open pull requests awaiting review`.
+  - Both tabs go back to the top.
 - `r`: check for updates now
 - `q` / `Ctrl+C`: quit
 
-While you are at the top, new blocks keep the view at the top. While you are reading older blocks, the view stays where you are.
+While you are at the top, new blocks keep the view at the top. While you are reading older blocks, the view stays where you are. In compress mode, it can move by the lines hidden when a pull request or issue gets merged or closed.
 
 If a poll fails or does not finish within a minute, the error appears in the footer and the next successful poll also picks up what the failed one missed.
 

@@ -408,6 +408,82 @@ func TestModel_TabLineShowsTabsAndOpenPullRequestCount(t *testing.T) {
 	}
 }
 
+var compressKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}}
+
+// finishedItem is newItem in state state, such as MERGED.
+func finishedItem(number int, minutesAgo int, state string) github.Item {
+	item := newItem(number, minutesAgo)
+	item.State = state
+	return item
+}
+
+func TestModel_CompressHidesFinishedItemsInTimeline(t *testing.T) {
+	m := applyFetch(newReadyModel(fakeFetcher{}), newItem(1, 3), newItem(2, 3))
+	// PR #1 was merged after it first appeared, and PR #3 was closed
+	m = applyFetch(m, finishedItem(1, 1, "MERGED"), finishedItem(3, 1, "CLOSED"))
+
+	m = press(m, compressKey)
+	view := ansi.Strip(m.View())
+	if strings.Contains(view, "PR#1") || strings.Contains(view, "PR#3") || !strings.Contains(view, "PR#2") {
+		t.Errorf("compressed view should show only PR#2:\n%s", view)
+	}
+	if got := viewLine(m, 1); !strings.HasSuffix(got, "  compressed") {
+		t.Errorf("tab line = %q, want it to show compressed", got)
+	}
+
+	m = press(m, compressKey)
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "PR#1") || !strings.Contains(view, "PR#3") || strings.Contains(viewLine(m, 1), "compressed") {
+		t.Errorf("view after c twice should show everything again:\n%s", view)
+	}
+}
+
+func TestModel_CompressWithOnlyFinishedItems(t *testing.T) {
+	m := applyFetch(newReadyModel(fakeFetcher{}), finishedItem(1, 1, "MERGED"))
+	m = press(m, compressKey)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, allHiddenText) {
+		t.Errorf("view does not explain that everything is hidden:\n%s", view)
+	}
+}
+
+func TestModel_CompressAppliesToLaterFetches(t *testing.T) {
+	m := press(applyFetch(newReadyModel(fakeFetcher{}), newItem(1, 3)), compressKey)
+	m = applyFetch(m, finishedItem(1, 1, "MERGED"))
+	if view := ansi.Strip(m.View()); strings.Contains(view, "PR#1") {
+		t.Errorf("PR merged in a later fetch is still shown:\n%s", view)
+	}
+}
+
+func TestModel_CompressMovesToTop(t *testing.T) {
+	m := newReadyModelWithHeight(fakeFetcher{}, chromeLines+3)
+	m.batches = []timeline.Batch{batchAt(11, 40), batchAt(11, 45), batchAt(11, 50)}
+	m.refreshTimeline()
+	m.timelineView.SetYOffset(5)
+
+	m = press(m, compressKey)
+	if m.timelineView.YOffset != 0 {
+		t.Errorf("YOffset = %d, want 0 after toggling compress mode", m.timelineView.YOffset)
+	}
+}
+
+func TestModel_CompressShowsOnlyPullRequestsAwaitingReview(t *testing.T) {
+	m := applyOpenPullRequests(newReadyModel(fakeFetcher{}),
+		openPR(9, "Mine", time.Now()),
+		involvedPR(8, time.Now(), github.InvolvementReviewRequested),
+	)
+	// Toggled on the timeline tab, so the list is drawn when switching to it
+	m = press(press(m, compressKey), tabKey)
+	view := ansi.Strip(m.View())
+	if strings.Contains(view, "PR#9") || !strings.Contains(view, "PR#8") {
+		t.Errorf("compressed list should show only PR#8:\n%s", view)
+	}
+
+	m = press(m, compressKey)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "PR#9") {
+		t.Errorf("list after c twice should show PR#9 again:\n%s", view)
+	}
+}
+
 func TestModel_TabLineReversesActiveTab(t *testing.T) {
 	useANSI256(t)
 	m := newReadyModel(fakeFetcher{})
@@ -457,20 +533,26 @@ func TestModel_NarrowTitleLineKeepsTitle(t *testing.T) {
 
 func TestModel_FooterPerTab(t *testing.T) {
 	m := newReadyModel(fakeFetcher{})
-	if got, want := ansi.Strip(m.footer()), "↑/↓: scroll  g/G: top/bottom  space: mark read  tab: switch  r: refresh  q: quit"; got != want {
+	if got, want := ansi.Strip(m.footer()), "g/G: top/bottom  space: mark read  c: compress  tab: switch  r: refresh  q: quit"; got != want {
 		t.Errorf("timeline footer = %q, want %q", got, want)
 	}
-	if w := ansi.StringWidth(m.footer()); w > 80 {
-		t.Errorf("timeline footer width = %d, want <= 80", w)
-	}
-	if got, want := ansi.Strip(press(m, tabKey).footer()), "↑/↓: scroll  g/G: top/bottom  tab: switch  r: refresh  q: quit"; got != want {
+	if got, want := ansi.Strip(press(m, tabKey).footer()), "g/G: top/bottom  c: compress  tab: switch  r: refresh  q: quit"; got != want {
 		t.Errorf("open PRs footer = %q, want %q", got, want)
+	}
+	compressed := press(m, compressKey)
+	if got, want := ansi.Strip(compressed.footer()), "g/G: top/bottom  space: mark read  c: show all  tab: switch  r: refresh  q: quit"; got != want {
+		t.Errorf("compressed timeline footer = %q, want %q", got, want)
+	}
+	for _, footer := range []string{m.footer(), compressed.footer()} {
+		if w := ansi.StringWidth(footer); w > 80 {
+			t.Errorf("timeline footer %q width = %d, want <= 80", ansi.Strip(footer), w)
+		}
 	}
 }
 
 func TestModel_FooterSeparatesWarningLikeKeys(t *testing.T) {
 	m := applyResult(newReadyModel(fakeFetcher{}), github.SearchResult{Viewer: "me", Truncated: true})
-	want := fmt.Sprintf("some results were truncated: over %d hits  ↑/↓: scroll", github.MaxSearchHits)
+	want := fmt.Sprintf("some results were truncated: over %d hits  g/G: top/bottom", github.MaxSearchHits)
 	if got := ansi.Strip(m.footer()); !strings.HasPrefix(got, want) {
 		t.Errorf("footer = %q, want it to start with %q", got, want)
 	}

@@ -479,7 +479,7 @@ func TestRenderBatches_TruncatesIncludingMarker(t *testing.T) {
 func TestBatchRenderCache_RendersOnlyNewBatches(t *testing.T) {
 	opts := RenderOptions{Viewer: "me", IsTUI: true}
 	var c batchRenderCache
-	c.render([]timeline.Batch{batchAt(11, 45)}, 0, opts)
+	c.render([]timeline.Batch{batchAt(11, 45)}, 0, opts, nil)
 
 	// Use a Batch whose contents were replaced to check that an already rendered Batch's
 	// contents are not re-examined
@@ -487,7 +487,7 @@ func TestBatchRenderCache_RendersOnlyNewBatches(t *testing.T) {
 	changed.Entries[0].Item.Title = "Changed"
 	added := batchAt(11, 50)
 	added.Entries[0].Item.Title = "Added"
-	got := ansi.Strip(c.render([]timeline.Batch{changed, added}, 0, opts))
+	got := ansi.Strip(c.render([]timeline.Batch{changed, added}, 0, opts, nil))
 
 	if !strings.Contains(got, "Added") {
 		t.Errorf("new batch not rendered:\n%s", got)
@@ -500,7 +500,7 @@ func TestBatchRenderCache_RendersOnlyNewBatches(t *testing.T) {
 func TestBatchRenderCache_KeepsRenderedBatchesOnResizeAndMarkRead(t *testing.T) {
 	opts := RenderOptions{Viewer: "me", Width: 80, IsTUI: true}
 	var c batchRenderCache
-	c.render([]timeline.Batch{batchAt(11, 45)}, 0, opts)
+	c.render([]timeline.Batch{batchAt(11, 45)}, 0, opts, nil)
 
 	// Use a Batch whose contents were replaced to check that an already rendered Batch's
 	// contents are not re-examined
@@ -510,7 +510,7 @@ func TestBatchRenderCache_KeepsRenderedBatchesOnResizeAndMarkRead(t *testing.T) 
 
 	narrow := opts
 	narrow.Width = 12
-	resized := c.render(batches, 0, narrow)
+	resized := c.render(batches, 0, narrow, nil)
 	if got := ansi.Strip(resized); strings.Contains(got, "Changed") {
 		t.Errorf("rendered batch was rendered again on resize:\n%s", got)
 	}
@@ -520,7 +520,7 @@ func TestBatchRenderCache_KeepsRenderedBatchesOnResizeAndMarkRead(t *testing.T) 
 		}
 	}
 
-	read := ansi.Strip(c.render(batches, 1, opts))
+	read := ansi.Strip(c.render(batches, 1, opts, nil))
 	if strings.Contains(read, "Changed") {
 		t.Errorf("rendered batch was rendered again on mark read:\n%s", read)
 	}
@@ -578,10 +578,79 @@ func TestBatchRenderCache_MatchesUncachedRenderWhenReadStateOrOptionsChange(t *t
 	}
 	var c batchRenderCache
 	for _, s := range steps {
-		got := c.render(batches, s.readCount, s.opts)
+		got := c.render(batches, s.readCount, s.opts, nil)
 		if want := RenderBatches(batches, s.readCount, s.opts); got != want {
 			t.Errorf("%s: cached render =\n%s\nwant\n%s", s.name, got, want)
 		}
+	}
+}
+
+// itemEntry is entry for PR #number in state state.
+func itemEntry(number int, state string, events ...github.Event) timeline.Entry {
+	e := entry(events...)
+	e.Item.Number = number
+	e.Item.Title = fmt.Sprintf("PR %d", number)
+	e.Item.State = state
+	return e
+}
+
+func TestFinishedItemKeys_UsesStateInNewestBatch(t *testing.T) {
+	batches := []timeline.Batch{
+		{CheckedAt: timeAt(11, 40), Entries: []timeline.Entry{
+			itemEntry(1, "OPEN", ev(github.EventCommented, "alice", 11, 39)),
+			itemEntry(2, "MERGED", ev(github.EventMerged, "alice", 11, 39)),
+		}},
+		{CheckedAt: timeAt(11, 45), Entries: []timeline.Entry{
+			itemEntry(1, "CLOSED", ev(github.EventClosed, "alice", 11, 44)),
+			itemEntry(2, "OPEN", ev(github.EventReopened, "alice", 11, 44)),
+		}},
+	}
+	got := finishedItemKeys(batches)
+	if !got["o/r#1"] || got["o/r#2"] {
+		t.Errorf("finishedItemKeys = %v, want o/r#1 finished and o/r#2 not", got)
+	}
+}
+
+func TestBatchRenderCache_HidesEntriesAndEmptyBatches(t *testing.T) {
+	batches := []timeline.Batch{
+		{CheckedAt: timeAt(11, 40), Entries: []timeline.Entry{
+			itemEntry(1, "OPEN", ev(github.EventCommented, "alice", 11, 39)),
+		}},
+		{CheckedAt: timeAt(11, 45), Entries: []timeline.Entry{
+			itemEntry(2, "OPEN", ev(github.EventCommented, "bob", 11, 44)),
+			itemEntry(1, "MERGED", ev(github.EventMerged, "alice", 11, 43)),
+		}},
+		{CheckedAt: timeAt(11, 50), Entries: []timeline.Entry{
+			itemEntry(1, "MERGED", ev(github.EventCommented, "carol", 11, 49)),
+		}},
+	}
+	var c batchRenderCache
+	got := ansi.Strip(c.render(batches, 0, RenderOptions{Viewer: "me"}, finishedItemKeys(batches)))
+	want := strings.Join([]string{
+		"--- 11:45 ---",
+		"o/r PR#2 PR 2",
+		"  11:44 commented bob",
+	}, "\n")
+	if got != want {
+		t.Errorf("render =\n%s\nwant\n%s", got, want)
+	}
+
+	if got := c.render(batches[2:], 0, RenderOptions{Viewer: "me"}, finishedItemKeys(batches)); got != "" {
+		t.Errorf("render with every entry hidden = %q, want empty", got)
+	}
+}
+
+func TestBatchRenderCache_SeparatorDateFollowsShownOlderBatch(t *testing.T) {
+	batches := []timeline.Batch{
+		{CheckedAt: timeAt(-1, 50), Entries: []timeline.Entry{itemEntry(1, "OPEN", ev(github.EventCommented, "alice", -1, 49))}},
+		{CheckedAt: timeAt(0, 10), Entries: []timeline.Entry{itemEntry(2, "CLOSED", ev(github.EventClosed, "alice", 0, 9))}},
+		{CheckedAt: timeAt(0, 20), Entries: []timeline.Entry{itemEntry(1, "OPEN", ev(github.EventCommented, "alice", 0, 19))}},
+	}
+	var c batchRenderCache
+	got := ansi.Strip(c.render(batches, 0, RenderOptions{Viewer: "me"}, finishedItemKeys(batches)))
+	// The 00:10 Batch that crossed midnight is hidden, so the 00:20 one shows the date instead
+	if first, _, _ := strings.Cut(got, "\n"); first != "--- 11/20 00:20 ---" {
+		t.Errorf("first line = %q, want the separator with the date", first)
 	}
 }
 
@@ -683,6 +752,47 @@ func TestRenderOpenPullRequests_HighlightsTeamRequestOnlyUntilSomeoneReviews(t *
 	}
 	if want := faintStyle.Render(label); !strings.Contains(lines[2], want) {
 		t.Errorf("line %q does not dim a team request someone has reviewed %q", lines[2], want)
+	}
+}
+
+func TestRenderOpenPullRequests_AwaitingOnlyShowsHighlightedPRs(t *testing.T) {
+	reviewedTeam := involvedPR(1, timeAt(13, 0), github.InvolvementTeamReviewRequested)
+	reviewedTeam.HasHumanReview = true
+	prs := openPullRequestsOf(
+		involvedPR(5, timeAt(14, 0), github.InvolvementAuthor),
+		involvedPR(4, timeAt(14, 0), github.InvolvementReviewRequested),
+		involvedPR(3, timeAt(14, 0), github.InvolvementReviewed),
+		involvedPR(2, timeAt(14, 0), github.InvolvementTeamReviewRequested),
+		reviewedTeam,
+	)
+	list := openPullRequestList{prs: prs, checkedAt: timeAt(14, 5), now: timeAt(14, 5), isAwaitingOnly: true}
+	got := ansi.Strip(renderOpenPullRequests(list, RenderOptions{}))
+	want := strings.Join([]string{
+		"2 of 5 open pull requests awaiting review · as of 14:05",
+		"        14:00  requested  o/r PR#4 PR 4",
+		"        14:00  team       o/r PR#2 PR 2",
+	}, "\n")
+	if got != want {
+		t.Errorf("renderOpenPullRequests =\n%s\nwant\n%s", got, want)
+	}
+	if len(prs.Items) != 5 {
+		t.Errorf("renderOpenPullRequests changed the fetched list to %d items", len(prs.Items))
+	}
+}
+
+func TestRenderOpenPullRequests_AwaitingOnlyHeading(t *testing.T) {
+	tests := []struct {
+		prs  github.OpenPullRequests
+		want string
+	}{
+		{github.OpenPullRequests{}, "No open pull requests · as of 14:05"},
+		{openPullRequestsOf(openPR(1, "Mine", timeAt(14, 0))), "0 of 1 open pull request awaiting review · as of 14:05"},
+	}
+	for _, tt := range tests {
+		list := openPullRequestList{prs: tt.prs, checkedAt: timeAt(14, 5), now: timeAt(14, 5), isAwaitingOnly: true}
+		if got := ansi.Strip(renderOpenPullRequests(list, RenderOptions{})); got != tt.want {
+			t.Errorf("renderOpenPullRequests = %q, want %q", got, tt.want)
+		}
 	}
 }
 
